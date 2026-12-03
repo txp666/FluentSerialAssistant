@@ -2908,8 +2908,8 @@
         <translation>新版本 %1 的安装包尚未就绪，请稍后再试</translation>
     </message>
     <message>
-        <source>下载完成并校验通过后，应用将退出并安装更新。</source>
-        <translation>下载完成并校验通过后，应用将退出并安装更新。</translation>
+        <source>下载完成并校验通过后，应用将退出安装更新并自动重新打开。</source>
+        <translation>下载完成并校验通过后，应用将退出安装更新并自动重新打开。</translation>
     </message>
     <message>
         <source>更新失败</source>

@@ -2908,8 +2908,8 @@ Installation log: %2</translation>
         <translation>The installers for version %1 are not ready yet. Please try again later.</translation>
     </message>
     <message>
-        <source>下载完成并校验通过后，应用将退出并安装更新。</source>
-        <translation>The app will close and install the update after the download is verified.</translation>
+        <source>下载完成并校验通过后，应用将退出安装更新并自动重新打开。</source>
+        <translation>The app will close to install the update after the download is verified, then reopen automatically.</translation>
     </message>
     <message>
         <source>更新失败</source>

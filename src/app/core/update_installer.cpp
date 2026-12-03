@@ -158,7 +158,7 @@ cleanup() {
     if test -d "$stage" && test ! -L "$stage"; then /bin/rm -rf "$stage"; fi
     /bin/rm -f "$verified"
     echo "Installer exit status: $status"
-    printf '%s\n' "$status" > "$state/result"
+    printf '%s\n' "$status" > "$state/result.tmp" && /bin/mv -f "$state/result.tmp" "$state/result"
     exit "$status"
 }
 trap cleanup EXIT
@@ -223,7 +223,7 @@ state_parent=${10}
 fail() { echo "ERROR: $*"; exit 1; }
 digest() { "$sha256sum"; }
 verified="$state/package.deb"
-trap 'status=$?; /bin/rm -f "$verified"; printf "%s\n" "$status" > "$state/result"' EXIT
+trap 'status=$?; /bin/rm -f "$verified"; printf "%s\n" "$status" > "$state/result.tmp" && /bin/mv -f "$state/result.tmp" "$state/result"' EXIT
 )SH") + posixVerifyScript() +
            QStringLiteral(R"SH(
 package_name=$("$dpkg_deb" --field "$verified" Package)
@@ -274,7 +274,7 @@ function Set-Failed {
 # or re-permission anything on its path. Otherwise the checked copy could be swapped after the check,
 # for one that then runs as an administrator.
 function Assert-ProtectedLocation([string]$path) {
-    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0')
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0')
     # Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership and GENERIC_ALL.
     $unsafe = 0x100D0040
     $directory = Get-Item -LiteralPath $path -Force
@@ -285,24 +285,34 @@ function Assert-ProtectedLocation([string]$path) {
         $acl = Get-Acl -LiteralPath $directory.FullName
         $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
         $open = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
-            $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $_.IdentityReference.Value -and
+            $sid = $_.IdentityReference.Value
+            $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $sid -and !$sid.StartsWith('S-1-5-80-') -and
             !($_.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -and
             ([int64]$_.FileSystemRights -band $unsafe)
         })
-        if ($trusted -notcontains $owner -or $open.Count -gt 0) { throw ('Not a protected location: ' + $directory.FullName) }
+        if (($trusted -notcontains $owner -and !$owner.StartsWith('S-1-5-80-') -and !(!$directory.Parent -and $owner -match '^S-1-5-21-[0-9-]+-500$')) -or $open.Count -gt 0) {
+            throw ('Not a protected location: ' + $directory.FullName)
+        }
         $directory = $directory.Parent
     }
+}
+function Set-Result([int]$code) {
+    $tmp = Join-Path $state 'result.tmp'
+    $code | Out-File -LiteralPath $tmp -Encoding ascii
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $state 'result') -Force
 }
 $name = 'FluentSerialAssistant-update-' + [guid]::NewGuid().ToString('N')
 $state = Join-Path $stateParent $name
 try {
     Assert-ProtectedLocation $stateParent
     New-InstallerDirectory $state $true
+    Set-Location -LiteralPath $state
 } catch {
     Set-Failed
     exit 1
 }
 $logPath = Join-Path $state 'install.log'
+$setupLog = Join-Path $state 'setup.log'
 $verified = Join-Path $state 'package\setup.exe'
 try {
     try {
@@ -326,14 +336,19 @@ try {
         Start-Sleep -Milliseconds 200
     }
     if (Test-Path -LiteralPath (Join-Path $work 'cancel')) { throw 'Update handoff was cancelled.' }
-    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /DIR="' + $target + '" /LOG="' + (Join-Path $state 'setup.log') + '"'
+    $cleanTarget = $target.TrimEnd('\')
+    if ($cleanTarget.EndsWith(':')) { $cleanTarget += '\' }
+    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /DIR="' + $cleanTarget + '" /LOG="' + $setupLog + '"'
     $installer = Start-Process -FilePath $verified -ArgumentList $arguments -Wait -PassThru
     if ($installer.ExitCode -ne 0) { throw ('Installer failed with exit code ' + $installer.ExitCode) }
     'Update installed successfully.' | Out-File -LiteralPath $logPath -Append -Encoding utf8
-    0 | Out-File -LiteralPath (Join-Path $state 'result') -Encoding ascii
+    Set-Result 0
 } catch {
     $_ | Out-File -LiteralPath $logPath -Append -Encoding utf8
-    1 | Out-File -LiteralPath (Join-Path $state 'result') -Encoding ascii
+    if (Test-Path -LiteralPath $setupLog -PathType Leaf) {
+        Get-Content -LiteralPath $setupLog -Tail 40 -ErrorAction SilentlyContinue | Out-File -LiteralPath $logPath -Append -Encoding utf8
+    }
+    Set-Result 1
     exit 1
 } finally {
     Remove-Item -LiteralPath $verified -Force -ErrorAction SilentlyContinue
@@ -369,39 +384,77 @@ QString windowsInstallerCommand(const QString &script)
     // This travels inside the encoded bootstrap, and both must fit on a command line. UTF-8 in base64
     // is half the size of -EncodedCommand's UTF-16, and indentation and comment lines go: no string
     // in these scripts spans lines.
-    // Started by a process that inherited PowerShell 7's module path, Windows PowerShell finds
-    // PowerShell 7's modules first and cannot load them (Get-Acl failed so), so the script runs
-    // with the system's module path.
-    QStringList code{
-        QStringLiteral("$env:PSModulePath = (@([Environment]::GetEnvironmentVariable('PSModulePath', 'Machine'), "
-                       "(Join-Path $PSHOME 'Modules')) | Where-Object { $_ }) -join ';'")};
+    // Started by a process that inherited PowerShell 7's module path, or on a machine whose system
+    // module path lists PowerShell 7 first, Windows PowerShell finds modules it cannot load (Get-Acl
+    // failed so), so its own modules come first.
+    QStringList code{QStringLiteral(
+        "$env:PSModulePath = (@((Join-Path $PSHOME 'Modules'), "
+        "[Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')) | Where-Object { $_ }) -join ';'")};
     for (const QString &line : script.split(QLatin1Char('\n'))) {
         const QString trimmed = line.trimmed();
         if (!trimmed.isEmpty() && !trimmed.startsWith(QLatin1Char('#'))) {
             code.append(trimmed);
         }
     }
-    return QStringLiteral("-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& ([ScriptBlock]::Create("
-                          "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('") +
+    return QStringLiteral("-WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& "
+                          "([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('") +
            QString::fromLatin1(code.join(QLatin1Char('\n')).toUtf8().toBase64()) + QStringLiteral("'))))\"");
 }
 
 QString windowsAuthorizationScript(const QString &executable, const QString &installerCommand,
-                                   const QString &workDirectory)
+                                   const QString &workDirectory, const QString &stateParent,
+                                   const QString &relaunchExecutable, int waitSeconds)
 {
-    return QStringLiteral(R"PS($ErrorActionPreference = 'Stop'
+    QString script = QStringLiteral(R"PS($ErrorActionPreference = 'Stop'
 $work = %1
 try {
+    Set-Location -LiteralPath $work
     if (Test-Path -LiteralPath (Join-Path $work 'cancel')) { throw 'Update handoff was cancelled.' }
-    Start-Process -FilePath %2 -Verb RunAs -ArgumentList %3 | Out-Null
+    Start-Process -FilePath %2 -Verb RunAs -WindowStyle Hidden -WorkingDirectory $work -ArgumentList %3 | Out-Null
 } catch {
+    $tmp = Join-Path $work 'result.tmp'
     $_ | Out-File -LiteralPath (Join-Path $work 'install.log') -Append -Encoding utf8
-    1 | Out-File -LiteralPath (Join-Path $work 'result') -Encoding ascii
+    1 | Out-File -LiteralPath $tmp -Encoding ascii
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $work 'result') -Force
     exit 1
 }
 )PS")
-        .arg(powerShellQuote(QDir::toNativeSeparators(workDirectory)),
-             powerShellQuote(QDir::toNativeSeparators(executable)), powerShellQuote(installerCommand));
+                         .arg(powerShellQuote(QDir::toNativeSeparators(workDirectory)),
+                              powerShellQuote(QDir::toNativeSeparators(executable)), powerShellQuote(installerCommand));
+    if (stateParent.isEmpty() || relaunchExecutable.isEmpty()) {
+        return script;
+    }
+    return script + QStringLiteral(R"PS($stateParent = %1
+$relaunch = %2
+$end = [DateTime]::UtcNow.AddSeconds(%3)
+$state = $null
+while ([DateTime]::UtcNow -lt $end) {
+    if ((Test-Path -LiteralPath (Join-Path $work 'cancel')) -or (Test-Path -LiteralPath (Join-Path $work 'failed') -PathType Container)) { exit 1 }
+    if (!$state) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $work -Directory -Filter 'state.*' -ErrorAction SilentlyContinue)) {
+            if ($d.Name -match '^state\.(FluentSerialAssistant-update-[0-9a-f]{32})$') {
+                $c = Join-Path $stateParent $Matches[1]
+                if (Test-Path -LiteralPath $c -PathType Container) { $state = $c; break }
+            }
+        }
+    }
+    if ($state -and (Test-Path -LiteralPath (Join-Path $state 'result') -PathType Leaf)) {
+        $s = ([string](Get-Content -LiteralPath (Join-Path $state 'result') -Raw -ErrorAction SilentlyContinue)).Trim()
+        if ($s.Length -gt 0) {
+            if ($s -ne '0') { exit 1 }
+            if (Test-Path -LiteralPath $relaunch -PathType Leaf) {
+                Start-Process -FilePath $relaunch -WorkingDirectory (Split-Path -Parent $relaunch) | Out-Null
+            }
+            exit 0
+        }
+    }
+    Start-Sleep -Milliseconds 200
+}
+exit 1
+)PS")
+                        .arg(powerShellQuote(QDir::toNativeSeparators(stateParent)),
+                             powerShellQuote(QDir::toNativeSeparators(relaunchExecutable)),
+                             QString::number(qMax(1, waitSeconds)));
 }
 
 QStringList linuxInstallerArguments(const InstallPlan &plan)
@@ -432,11 +485,51 @@ QStringList appleScriptArguments(const QString &command, bool administrator)
     return {QStringLiteral("-e"), script};
 }
 
-QString authorizationWrapper(const QString &command, const QString &workDirectory)
+QString authorizationWrapper(const QString &command, const QString &workDirectory, const QString &stateParent,
+                             const QString &relaunchCommand, int waitSeconds)
 {
-    return command + QStringLiteral(" >>") + shellQuote(QDir(workDirectory).filePath(QStringLiteral("install.log"))) +
-           QStringLiteral(" 2>&1; result=$?; if test \"$result\" -ne 0; then printf '%s\\n' \"$result\" >") +
-           shellQuote(QDir(workDirectory).filePath(QStringLiteral("result"))) + QStringLiteral("; fi");
+    const QString work = shellQuote(workDirectory);
+    QString script = QStringLiteral("work=") + work + QLatin1Char('\n') + command +
+                     QStringLiteral(" >>\"$work/install.log\" 2>&1; result=$?; if test \"$result\" -ne 0; then "
+                                    "printf '%s\\n' \"$result\" >\"$work/result.tmp\" && "
+                                    "/bin/mv -f \"$work/result.tmp\" \"$work/result\"; exit \"$result\"; fi");
+    if (stateParent.isEmpty() || relaunchCommand.isEmpty()) {
+        return script;
+    }
+    return script + QStringLiteral(R"SH(
+state_parent=%1
+remaining=%2
+while :; do
+    test ! -e "$work/cancel" && test ! -d "$work/failed" || exit 1
+    state=''
+    for entry in "$work"/state.fluentserial-update.*; do
+        if test -d "$entry"; then
+            name=${entry##*/state.}
+            case "$name" in
+                fluentserial-update.[A-Za-z0-9]*)
+                    if test -d "$state_parent/$name"; then
+                        state="$state_parent/$name"
+                        break
+                    fi
+                    ;;
+            esac
+        fi
+    done
+    if test -n "$state" && test -f "$state/result"; then
+        status=''
+        IFS= read -r status < "$state/result" || true
+        if test -n "$status"; then
+            test "$status" = 0 || exit 1
+            %3
+            exit $?
+        fi
+    fi
+    test "$remaining" -gt 0 || exit 1
+    sleep 1
+    remaining=$((remaining - 1))
+done
+)SH")
+                        .arg(shellQuote(stateParent), QString::number(qMax(1, waitSeconds)), relaunchCommand);
 }
 
 QString stateDirectory(const QString &workDirectory, const QString &stateParent)
@@ -655,11 +748,11 @@ bool launchUpdateInstaller(const QString &packagePath, const QByteArray &sha256,
 #ifdef Q_OS_WIN
     const QString powerShell = QDir(qEnvironmentVariable("SystemRoot", QStringLiteral("C:/Windows")))
                                    .filePath(QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    const QString relaunchExecutable = QDir(plan.targetPath).filePath(QStringLiteral("FluentSerialAssistant.exe"));
     const QString bootstrap = InstallerDetail::windowsAuthorizationScript(
         powerShell, InstallerDetail::windowsInstallerCommand(InstallerDetail::windowsInstallerScript(plan)),
-        plan.workDirectory);
-    const QString parameters = QStringLiteral("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ") +
-                               InstallerDetail::powerShellEncodedCommand(bootstrap);
+        plan.workDirectory, plan.stateParent, relaunchExecutable, plan.waitSeconds + 300);
+    const QString parameters = InstallerDetail::windowsInstallerCommand(bootstrap);
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
@@ -668,8 +761,10 @@ bool launchUpdateInstaller(const QString &packagePath, const QByteArray &sha256,
     info.lpVerb = L"open";
     const std::wstring executable = QDir::toNativeSeparators(powerShell).toStdWString();
     const std::wstring arguments = parameters.toStdWString();
+    const std::wstring workingDirectory = QDir::toNativeSeparators(plan.workDirectory).toStdWString();
     info.lpFile = executable.c_str();
     info.lpParameters = arguments.c_str();
+    info.lpDirectory = workingDirectory.c_str();
     info.nShow = SW_HIDE;
     if (!ShellExecuteExW(&info)) {
         return fail(logFailure(AppI18n::text("系统未授权启动更新安装程序。"), plan.workDirectory, QString()));
@@ -681,6 +776,7 @@ bool launchUpdateInstaller(const QString &packagePath, const QByteArray &sha256,
     // The script goes on the command line, not into a file the user could change before it runs
     // with system rights.
     QString command;
+    QString relaunch;
 #ifdef Q_OS_MACOS
     QStringList arguments{QStringLiteral("-c"), InstallerDetail::macInstallerScript(), QStringLiteral("sh")};
     arguments.append(InstallerDetail::macInstallerArguments(plan));
@@ -690,6 +786,8 @@ bool launchUpdateInstaller(const QString &packagePath, const QByteArray &sha256,
         command =
             shellCommand(QStringLiteral("/usr/bin/osascript"), InstallerDetail::appleScriptArguments(background, true));
     }
+    relaunch = shellCommand(QStringLiteral("/usr/bin/open"), {QStringLiteral("-n"), plan.targetPath}) +
+               QStringLiteral(" >>\"$work/install.log\" 2>&1");
 #else
     const QString pkexec = QStandardPaths::findExecutable(QStringLiteral("pkexec"));
     if (pkexec.isEmpty() || !QFileInfo::exists(QStringLiteral("/usr/bin/apt-get"))) {
@@ -699,8 +797,10 @@ bool launchUpdateInstaller(const QString &packagePath, const QByteArray &sha256,
                           QStringLiteral("sh")};
     arguments.append(InstallerDetail::linuxInstallerArguments(plan));
     command = shellCommand(pkexec, arguments);
+    relaunch = QStringLiteral("/usr/bin/nohup /usr/bin/fluent-serial-assistant >/dev/null 2>&1 &");
 #endif
-    const QString wrapper = InstallerDetail::authorizationWrapper(command, plan.workDirectory);
+    const QString wrapper = InstallerDetail::authorizationWrapper(command, plan.workDirectory, plan.stateParent,
+                                                                  relaunch, plan.waitSeconds + 300);
     if (!QProcess::startDetached(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), wrapper}, plan.workDirectory)) {
         return fail(logFailure(AppI18n::text("无法启动更新安装程序。"), plan.workDirectory, QString()));
     }

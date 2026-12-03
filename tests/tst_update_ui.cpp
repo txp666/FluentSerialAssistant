@@ -128,7 +128,9 @@ class UpdateUiTest : public QObject
         auto *notes = dialog.findChild<FluentQt::TextBrowser *>(QStringLiteral("updateReleaseNotes"));
         QVERIFY(notes);
         QVERIFY(notes->toPlainText().contains(QStringLiteral("Fix multiple reply rules.")));
-        QVERIFY(dialog.findChild<QLabel *>(QStringLiteral("updateInstallNotice")));
+        auto *notice = dialog.findChild<QLabel *>(QStringLiteral("updateInstallNotice"));
+        QVERIFY(notice);
+        QCOMPARE(notice->text(), AppI18n::text("下载完成并校验通过后，应用将退出安装更新并自动重新打开。"));
         QVERIFY(dialog.yesButton()->isEnabled());
         QCOMPARE(dialog.yesButton()->text(), AppI18n::text("下载并安装"));
         QVERIFY(downloads.isEmpty());

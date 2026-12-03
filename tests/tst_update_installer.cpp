@@ -294,18 +294,40 @@ class UpdateInstallerTest : public QObject
         QVERIFY(script.indexOf(QStringLiteral("while (Get-Process")) <
                 script.indexOf(QStringLiteral("Start-Process -FilePath $verified")));
         QVERIFY(!script.contains(QStringLiteral("-FilePath $package")));
-        QVERIFY(script.contains(QStringLiteral("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS")));
+        QVERIFY(script.contains(
+            QStringLiteral("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS "
+                           "/NORESTARTAPPLICATIONS")));
         QVERIFY(script.contains(QStringLiteral("$installer.ExitCode -ne 0")));
+        const QString installerCmd = windowsInstallerCommand(QStringLiteral("echo 'x'"));
+        QVERIFY(installerCmd.startsWith(QStringLiteral("-WindowStyle Hidden ")));
+        const QByteArray decodedCmd =
+            QByteArray::fromBase64(installerCmd
+                                       .mid(installerCmd.indexOf(QStringLiteral("FromBase64String('")) + 18,
+                                            installerCmd.lastIndexOf(QStringLiteral("')")) -
+                                                (installerCmd.indexOf(QStringLiteral("FromBase64String('")) + 18))
+                                       .toLatin1());
+        const QString decodedCmdText = QString::fromUtf8(decodedCmd);
+        QVERIFY(decodedCmdText.indexOf(QStringLiteral("Join-Path $PSHOME 'Modules'")) <
+                decodedCmdText.indexOf(QStringLiteral("GetEnvironmentVariable('PSModulePath', 'Machine')")));
         const QString bootstrap =
-            windowsAuthorizationScript(QStringLiteral("C:/Windows/powershell.exe"),
-                                       windowsInstallerCommand(QStringLiteral("echo 'x'")), plan.workDirectory);
-        QVERIFY(bootstrap.contains(QStringLiteral("-Verb RunAs")));
-        QVERIFY(bootstrap.contains(powerShellQuote(windowsInstallerCommand(QStringLiteral("echo 'x'")))));
+            windowsAuthorizationScript(QStringLiteral("C:/Windows/powershell.exe"), installerCmd, plan.workDirectory);
+        QVERIFY(bootstrap.contains(QStringLiteral("-Verb RunAs -WindowStyle Hidden -WorkingDirectory $work")));
+        QVERIFY(bootstrap.contains(powerShellQuote(installerCmd)));
         // Only the code travels.
-        QCOMPARE(windowsInstallerCommand(QStringLiteral("  # comment\n\n    echo 'x'\n")),
-                 windowsInstallerCommand(QStringLiteral("echo 'x'")));
+        QCOMPARE(windowsInstallerCommand(QStringLiteral("  # comment\n\n    echo 'x'\n")), installerCmd);
         QVERIFY(bootstrap.contains(QStringLiteral("Join-Path $work 'result'")));
         QVERIFY(bootstrap.contains(QStringLiteral("catch {")));
+        QVERIFY(!bootstrap.contains(QStringLiteral("$relaunch =")));
+
+        const QString relaunchPath = QStringLiteral("C:/Program Files/App's name/FluentSerialAssistant.exe");
+        const QString relaunchBootstrap =
+            windowsAuthorizationScript(QStringLiteral("C:/Windows/powershell.exe"), installerCmd, plan.workDirectory,
+                                       plan.stateParent, relaunchPath, 420);
+        QVERIFY(relaunchBootstrap.contains(QStringLiteral("$relaunch = ") +
+                                           powerShellQuote(QDir::toNativeSeparators(relaunchPath))));
+        QVERIFY(relaunchBootstrap.contains(QStringLiteral("if ($s -ne '0') { exit 1 }")));
+        QVERIFY(relaunchBootstrap.contains(
+            QStringLiteral("Start-Process -FilePath $relaunch -WorkingDirectory (Split-Path -Parent $relaunch)")));
     }
 
     void powerShellCommandFitsOnTheCommandLine()
@@ -327,11 +349,11 @@ class UpdateInstallerTest : public QObject
         plan.stateParent = QStringLiteral("C:/ProgramData");
         plan.parentPid = 4294967;
         const QString powerShell = QStringLiteral("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe");
+        const QString relaunch = plan.targetPath + QStringLiteral("/FluentSerialAssistant.exe");
         const QString bootstrap =
-            windowsAuthorizationScript(powerShell, windowsInstallerCommand(windowsInstallerScript(plan)), deep);
-        const QString commandLine =
-            powerShell + QStringLiteral(" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ") +
-            powerShellEncodedCommand(bootstrap);
+            windowsAuthorizationScript(powerShell, windowsInstallerCommand(windowsInstallerScript(plan)), deep,
+                                       plan.stateParent, relaunch, plan.waitSeconds + 300);
+        const QString commandLine = powerShell + QLatin1Char(' ') + windowsInstallerCommand(bootstrap);
         QVERIFY2(commandLine.size() < 20000, qPrintable(QString::number(commandLine.size())));
     }
 
@@ -415,6 +437,75 @@ class UpdateInstallerTest : public QObject
         QVERIFY(!waitForHandoff(directory.path(), directory.path(), &error));
         QVERIFY(timer.elapsed() < 500);
         QVERIFY(QFile::exists(QDir(directory.path()).filePath(QStringLiteral("cancel"))));
+#endif
+    }
+
+    void posixWrapperRelaunchesOnlyAfterSuccessfulInstall()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("POSIX authorization wrappers are covered by Linux and macOS CI.");
+#else
+        // Direct run (writable destination on macOS, or pkexec on Linux).
+        MacFixture direct;
+        QVERIFY(direct.initialize());
+        const QString directMarker = QDir(direct.directory.path()).filePath(QStringLiteral("relaunched-direct"));
+        const QString directRelaunch = QDir(direct.directory.path()).filePath(QStringLiteral("mock-relaunch"));
+        QVERIFY(writeFixture(
+            directRelaunch,
+            (QStringLiteral("#!/bin/sh\ncat ") +
+             shellQuote(QDir(direct.plan.targetPath).filePath(QStringLiteral("Contents/MacOS/FluentSerialAssistant"))) +
+             QStringLiteral(" > ") + shellQuote(directMarker) + QLatin1Char('\n'))
+                .toUtf8(),
+            true));
+        const QString directCommand =
+            shellWords(QStringLiteral("/bin/sh"),
+                       QStringList{QStringLiteral("-c"), direct.script, QStringLiteral("sh")} + direct.arguments);
+        const QString directWrapper = authorizationWrapper(directCommand, direct.plan.workDirectory,
+                                                           direct.plan.stateParent, shellQuote(directRelaunch), 10);
+        QCOMPARE(runProcess(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), directWrapper}, 15000), 0);
+        QCOMPARE(readFixture(directMarker), QByteArray("new"));
+
+        // Detached background installer (as behind macOS osascript administrator privileges).
+        MacFixture background;
+        QVERIFY(background.initialize());
+        const QString bgMarker = QDir(background.directory.path()).filePath(QStringLiteral("relaunched-bg"));
+        const QString bgRelaunch = QDir(background.directory.path()).filePath(QStringLiteral("mock-relaunch-bg"));
+        QVERIFY(writeFixture(
+            bgRelaunch,
+            (QStringLiteral("#!/bin/sh\ncat ") +
+             shellQuote(
+                 QDir(background.plan.targetPath).filePath(QStringLiteral("Contents/MacOS/FluentSerialAssistant"))) +
+             QStringLiteral(" > ") + shellQuote(bgMarker) + QLatin1Char('\n'))
+                .toUtf8(),
+            true));
+        const QString bgInstall = shellWords(
+            QStringLiteral("/bin/sh"),
+            QStringList{QStringLiteral("-c"), background.script, QStringLiteral("sh")} + background.arguments);
+        const QString bgCommand = QStringLiteral("/usr/bin/nohup /bin/sh -c ") +
+                                  shellQuote(QStringLiteral("sleep 1; ") + bgInstall) +
+                                  QStringLiteral(" >/dev/null 2>&1 &");
+        const QString bgWrapper = authorizationWrapper(bgCommand, background.plan.workDirectory,
+                                                       background.plan.stateParent, shellQuote(bgRelaunch), 15);
+        QCOMPARE(runProcess(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), bgWrapper}, 20000), 0);
+        QCOMPARE(readFixture(bgMarker), QByteArray("new"));
+
+        // Failed installation must never relaunch the old or broken application.
+        MacFixture failed;
+        QVERIFY(failed.initialize());
+        failed.arguments[11] = QString(64, QLatin1Char('0'));
+        const QString failedMarker = QDir(failed.directory.path()).filePath(QStringLiteral("relaunched-failed"));
+        const QString failedRelaunch = QDir(failed.directory.path()).filePath(QStringLiteral("mock-relaunch-failed"));
+        QVERIFY(writeFixture(
+            failedRelaunch,
+            (QStringLiteral("#!/bin/sh\nprintf launched > ") + shellQuote(failedMarker) + QLatin1Char('\n')).toUtf8(),
+            true));
+        const QString failedCommand =
+            shellWords(QStringLiteral("/bin/sh"),
+                       QStringList{QStringLiteral("-c"), failed.script, QStringLiteral("sh")} + failed.arguments);
+        const QString failedWrapper = authorizationWrapper(failedCommand, failed.plan.workDirectory,
+                                                           failed.plan.stateParent, shellQuote(failedRelaunch), 5);
+        QVERIFY(runProcess(QStringLiteral("/bin/sh"), {QStringLiteral("-c"), failedWrapper}, 15000) != 0);
+        QVERIFY(!QFile::exists(failedMarker));
 #endif
     }
 
@@ -761,18 +852,66 @@ case "$3" in Package) echo fluent-serial-assistant;; Architecture) echo amd64;; 
         const QString bootstrap = windowsAuthorizationScript(
             powerShellExecutable(), windowsInstallerCommand(windowsInstallerScript(fixture.plan)),
             fixture.plan.workDirectory);
-        QProcess process;
-        process.setProcessChannelMode(QProcess::MergedChannels);
-        process.start(powerShellExecutable(), {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
-                                               QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
-                                               QStringLiteral("-EncodedCommand"), powerShellEncodedCommand(bootstrap)});
-        QVERIFY(process.waitForFinished(60000));
-        QVERIFY2(process.exitCode() == 0, process.readAll().constData());
+        int exitCode = 0;
+        const QByteArray output = runPowerShell(bootstrap, &exitCode);
+        QVERIFY2(exitCode == 0, output.constData());
         QString error;
         QVERIFY2(waitForHandoff(fixture.plan.workDirectory, fixture.plan.stateParent, &error), qPrintable(error));
         QTRY_VERIFY_WITH_TIMEOUT(!fixture.read(QStringLiteral("result")).isEmpty(), 60000);
         QVERIFY2(fixture.read(QStringLiteral("install.log")).contains("Installer failed with exit code"),
                  fixture.read(QStringLiteral("install.log")).constData());
+#endif
+    }
+
+    void windowsBootstrapRelaunchesOnlyAfterSuccessfulInstall()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("The PowerShell installer runs on Windows.");
+#else
+        if (!isElevated()) {
+            QSKIP("Without elevation this would ask for consent; run this test elevated.");
+        }
+        for (const int installerResult : {0, 1}) {
+            QTemporaryDir directory;
+            QVERIFY(directory.isValid());
+            const QDir root(directory.path());
+            const QString work = root.filePath(QStringLiteral("work"));
+            const QString stateParent = root.filePath(QStringLiteral("state-parent"));
+            const QString target = root.filePath(QStringLiteral("target"));
+            const QString marker = root.filePath(QStringLiteral("relaunched.txt"));
+            const QString relaunch = QDir(target).filePath(QStringLiteral("relaunch.vbs"));
+            QVERIFY(QDir().mkpath(work) && QDir().mkpath(stateParent) && QDir().mkpath(target));
+            const QString vbsPath =
+                QString(QDir::toNativeSeparators(marker)).replace(QLatin1Char('"'), QStringLiteral("\"\""));
+            QVERIFY(writeFixture(
+                relaunch,
+                QStringLiteral(
+                    "CreateObject(\"Scripting.FileSystemObject\").CreateTextFile(\"%1\", True).Write(\"ok\")\r\n")
+                    .arg(vbsPath)
+                    .toLocal8Bit()));
+            const QString stateName = QStringLiteral("FluentSerialAssistant-update-") + QString(32, QLatin1Char('a'));
+            const QString mockInstaller =
+                QStringLiteral("$ErrorActionPreference = 'Stop'\n"
+                               "$state = Join-Path %1 %2\n"
+                               "New-Item -ItemType Directory -Path $state | Out-Null\n"
+                               "New-Item -ItemType Directory -Path (Join-Path %3 ('state.' + %2)) | Out-Null\n"
+                               "%4 | Out-File -LiteralPath (Join-Path $state 'result') -Encoding ascii\n")
+                    .arg(powerShellQuote(QDir::toNativeSeparators(stateParent)), powerShellQuote(stateName),
+                         powerShellQuote(QDir::toNativeSeparators(work)), QString::number(installerResult));
+            const QString bootstrap = windowsAuthorizationScript(
+                powerShellExecutable(), windowsInstallerCommand(mockInstaller), work, stateParent, relaunch, 30);
+            int exitCode = 0;
+            const QByteArray output = runPowerShell(bootstrap, &exitCode);
+            if (installerResult == 0) {
+                QVERIFY2(exitCode == 0, output.constData());
+                QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(marker), 10000);
+                QCOMPARE(readFixture(marker), QByteArray("ok"));
+            } else {
+                QVERIFY(exitCode != 0);
+                QTest::qWait(300);
+                QVERIFY(!QFile::exists(marker));
+            }
+        }
 #endif
     }
 

@@ -50,7 +50,7 @@ UpdateDialog::UpdateDialog(AppUpdate::UpdateManager *manager, QWidget *parent)
     m_releaseNotes->setMaximumHeight(260);
     m_releaseNotes->setReadOnly(true);
 
-    auto *notice = new BodyLabel(AppI18n::text("下载完成并校验通过后，应用将退出并安装更新。"), view());
+    auto *notice = new BodyLabel(AppI18n::text("下载完成并校验通过后，应用将退出安装更新并自动重新打开。"), view());
     notice->setObjectName(QStringLiteral("updateInstallNotice"));
     notice->setWordWrap(true);
     m_statusLabel = new BodyLabel(view());

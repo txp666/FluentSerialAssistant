@@ -143,7 +143,7 @@ The pair exists only inside one running app and does not affect physical ports. 
 1. The app checks for updates at startup and stays quiet when there is nothing new or no network. **Settings → App Updates** checks on demand.
 2. A new version first shows its number and its release notes in the interface language; downloading starts only after **Download and install**.
 3. Downloads use four parallel connections, show progress, and can be cancelled; servers without range support fall back to one connection.
-4. After the size and SHA-256 check, the installer takes over, asking for permission if needed, and the app saves its settings and quits.
+4. After the size and SHA-256 check, the installer takes over, asking for permission if needed; the app saves its settings, quits, and reopens automatically once installation finishes.
 
 ## AI, CLI, and MCP control
 
