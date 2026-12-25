@@ -7,12 +7,6 @@ project(
     LANGUAGES CXX
 )
 
-if(APPLE)
-    enable_language(OBJCXX)
-    set(CMAKE_OBJCXX_STANDARD 17)
-    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
-endif()
-
 include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -210,12 +204,6 @@ target_link_libraries(FluentSerialAssistant
         FluentSerialPlotParser
 )
 
-if(APPLE AND Qt6_VERSION VERSION_EQUAL "6.12.0")
-    target_sources(FluentSerialAssistant PRIVATE src/app/core/macos_accessibility_fix.mm)
-    set_source_files_properties(src/app/core/macos_accessibility_fix.mm PROPERTIES COMPILE_OPTIONS "-fno-objc-arc")
-    target_link_libraries(FluentSerialAssistant PRIVATE "-framework AppKit")
-endif()
-
 if(WIN32)
     target_link_libraries(FluentSerialAssistant PRIVATE shell32)
 endif()
@@ -243,17 +231,6 @@ if(BUILD_TESTING)
         add_test(NAME ${test_name} COMMAND tst_${test_name})
         set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
     endforeach()
-    if(APPLE AND Qt6_VERSION VERSION_EQUAL "6.12.0")
-        add_executable(tst_macos_accessibility
-            tests/tst_macos_accessibility.mm
-            src/app/core/macos_accessibility_fix.mm
-        )
-        target_include_directories(tst_macos_accessibility PRIVATE src)
-        target_compile_options(tst_macos_accessibility PRIVATE -fno-objc-arc)
-        target_link_libraries(tst_macos_accessibility PRIVATE Qt6::Widgets Qt6::Test "-framework AppKit")
-        add_test(NAME macos_accessibility COMMAND tst_macos_accessibility)
-        set_tests_properties(macos_accessibility PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=cocoa" TIMEOUT 120)
-    endif()
 endif()
 
 add_executable(fluentserial-cli

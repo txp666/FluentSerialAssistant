@@ -184,7 +184,7 @@ git submodule update --init --recursive
 
 ### Windows (MinGW)
 
-`CMakePresets.json` expects `C:/Qt/6.12.0/mingw_64` and `C:/Qt/Tools/mingw1310_64`; adjust the presets if yours differ.
+`CMakePresets.json` expects `C:/Qt/6.12.1/mingw_64` and `C:/Qt/Tools/mingw1310_64`; adjust the presets if yours differ.
 
 ```powershell
 cmake --preset mingw-release
@@ -198,12 +198,12 @@ Use the `mingw-debug` preset for a debug build. If linking reports `cannot open 
 
 ```bash
 pip install aqtinstall
-aqt install-qt mac desktop 6.12.0 clang_64 -O ~/Qt -m qtserialport qt5compat
+aqt install-qt mac desktop 6.12.1 clang_64 -O ~/Qt -m qtserialport qt5compat
 cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release --parallel
 ```
 
-The example installs Qt with [aqtinstall](https://github.com/miurahr/aqtinstall) on macOS; on Linux, use `linux desktop 6.12.0 linux_gcc_64`. CMake uses the newest Qt 6.12 or later from the default folder of the Qt installer or aqtinstall (`~/Qt`, `C:\Qt`) by itself. For a Qt anywhere else, add `-DCMAKE_PREFIX_PATH=<qt-dir>`.
+The example installs Qt with [aqtinstall](https://github.com/miurahr/aqtinstall) on macOS; on Linux, use `linux desktop 6.12.1 linux_gcc_64`. CMake uses the newest Qt 6.12 or later from the default folder of the Qt installer or aqtinstall (`~/Qt`, `C:\Qt`) by itself. For a Qt anywhere else, add `-DCMAKE_PREFIX_PATH=<qt-dir>`.
 
 ### Running the tests
 

@@ -182,7 +182,7 @@ git submodule update --init --recursive
 
 ### Windows（MinGW）
 
-`CMakePresets.json` 默认使用 `C:/Qt/6.12.0/mingw_64` 和 `C:/Qt/Tools/mingw1310_64`，路径不同时请修改预设。
+`CMakePresets.json` 默认使用 `C:/Qt/6.12.1/mingw_64` 和 `C:/Qt/Tools/mingw1310_64`，路径不同时请修改预设。
 
 ```powershell
 cmake --preset mingw-release
@@ -198,12 +198,12 @@ Debug 构建使用 `mingw-debug` 预设。链接时提示 `cannot open output fi
 
 ```bash
 pip install aqtinstall
-aqt install-qt mac desktop 6.12.0 clang_64 -O ~/Qt -m qtserialport qt5compat
+aqt install-qt mac desktop 6.12.1 clang_64 -O ~/Qt -m qtserialport qt5compat
 cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release --parallel
 ```
 
-Linux 把 `mac desktop 6.12.0 clang_64` 换成 `linux desktop 6.12.0 linux_gcc_64`。Qt 装在 Qt 安装器或 aqtinstall 的默认位置（`~/Qt`、`C:\Qt`）时，CMake 会自动使用其中最新的 Qt 6.12 及以上版本；装在其他位置时，用 `-DCMAKE_PREFIX_PATH=<Qt 目录>` 指定。
+Linux 把 `mac desktop 6.12.1 clang_64` 换成 `linux desktop 6.12.1 linux_gcc_64`。Qt 装在 Qt 安装器或 aqtinstall 的默认位置（`~/Qt`、`C:\Qt`）时，CMake 会自动使用其中最新的 Qt 6.12 及以上版本；装在其他位置时，用 `-DCMAKE_PREFIX_PATH=<Qt 目录>` 指定。
 
 ### 运行测试
 
