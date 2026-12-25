@@ -3287,6 +3287,14 @@ Installation log: %2</translation>
         <source>由帧协议模板定义数据字段，按设备地址区分曲线。</source>
         <translation>Use fields defined in the frame protocol template, with separate curves for each device address.</translation>
     </message>
+    <message>
+        <source>回到最新</source>
+        <translation>Jump to latest</translation>
+    </message>
+    <message>
+        <source>有新数据，回到最新</source>
+        <translation>New data · Jump to latest</translation>
+    </message>
 </context>
 <context>
     <name>FluentQt::RealtimePlotWidget</name>

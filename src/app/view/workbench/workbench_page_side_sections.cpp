@@ -238,7 +238,11 @@ QWidget *WorkbenchPage::createReceiveSettingsSection()
         AppSettings settings;
         settings.setValue(QStringLiteral("receive/autoScroll"), checked);
         if (checked) {
-            renderTerminal();
+            resumeTerminalFollow(true);
+        } else {
+            m_terminalReviewingHistory = false;
+            m_terminalMissedNewData = false;
+            updateTerminalFollowButton();
         }
     });
     connect(m_timestampCheck, &CheckBox::toggled, this, [this](bool checked) {
@@ -247,6 +251,7 @@ QWidget *WorkbenchPage::createReceiveSettingsSection()
         renderTerminal();
     });
     connect(m_pauseCheck, &CheckBox::toggled, this, [this](bool checked) {
+        updateTerminalFollowButton();
         if (!checked) {
             flushPendingLines();
         }

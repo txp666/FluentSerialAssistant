@@ -13,6 +13,7 @@
 #include <QtGui/QTextCursor>
 #include <QtGui/QTextDocument>
 #include <QtGui/QTextLayout>
+#include <QtGui/QWheelEvent>
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 #include <QtWidgets/QApplication>
@@ -971,15 +972,255 @@ class TerminalViewTest : public QObject
         auto *scroll = page.m_terminalView->verticalScrollBar();
         QVERIFY(scroll->maximum() > 0);
         scroll->setValue(scroll->maximum() / 2);
+        QCoreApplication::processEvents();
+        const int readingPosition = scroll->value();
+        const QString readingLine = firstVisibleLine(page);
+        QVERIFY(readingPosition > 0);
 
         page.handleReceivedData(logLine(300, true));
         page.flushPendingLines();
         QCoreApplication::processEvents();
 
-        QCOMPARE(scroll->value(), scroll->maximum());
-        QCOMPARE(page.m_terminalView->textCursor().position(), page.m_terminalView->document()->characterCount() - 1);
+        QCOMPARE(scroll->value(), readingPosition);
+        QCOMPARE(firstVisibleLine(page), readingLine);
         QCOMPARE(page.m_terminalSearchMatches.size(), 4);
         QVERIFY(hasHighlight(page.m_terminalView->document(), page.m_terminalSearchMatches.last().position));
+
+        scroll->setValue(scroll->maximum());
+        QCoreApplication::processEvents();
+        page.handleReceivedData(logLine(301, true));
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QCOMPARE(page.m_terminalView->textCursor().position(), page.m_terminalView->document()->characterCount() - 1);
+        QCOMPARE(page.m_terminalSearchMatches.size(), 5);
+        QVERIFY(hasHighlight(page.m_terminalView->document(), page.m_terminalSearchMatches.last().position));
+    }
+
+    void enablingAutoScrollMidHistoryImmediatelyJumpsToLatestWithoutRebuilding()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        preparePage(page, false);
+        for (int row = 0; row < 200; ++row) {
+            page.handleReceivedData(logLine(row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+
+        auto *scroll = page.m_terminalView->verticalScrollBar();
+        auto *followButton = page.m_terminalFollowButton;
+        QVERIFY(scroll->maximum() > 0);
+        QVERIFY(followButton);
+        scroll->setValue(scroll->maximum() / 3);
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->value() < scroll->maximum());
+        QVERIFY(!followButton->isVisible());
+
+        // Enabling Auto Scroll explicitly must jump straight to the latest output without rebuilding the document.
+        QSignalSpy changes(page.m_terminalView->document(), &QTextDocument::contentsChange);
+        page.m_autoScrollCheck->setChecked(true);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(changes.isEmpty());
+        QVERIFY(!page.m_terminalReviewingHistory);
+        QVERIFY(!followButton->isVisible());
+
+        const int syncedBottom = scroll->maximum();
+        page.handleReceivedData(logLine(200));
+        page.handleReceivedData(logLine(201));
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->maximum() > syncedBottom);
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(!followButton->isVisible());
+    }
+
+    void tinyPixelWheelTouchDoesNotSilentlyStopFollowing()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        preparePage(page, true);
+        page.m_terminalView->setLineWrapMode(QTextEdit::WidgetWidth);
+        for (int row = 0; row < 120; ++row) {
+            page.handleReceivedData(logLine(row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+
+        auto *scroll = page.m_terminalView->verticalScrollBar();
+        auto *followButton = page.m_terminalFollowButton;
+        QVERIFY(scroll->maximum() > 24);
+        QCOMPARE(scroll->value(), scroll->maximum());
+
+        const auto sendPixelWheel = [&page](int pixelY) {
+            QWidget *viewport = page.m_terminalView->viewport();
+            const QPointF position = QRectF(viewport->rect()).center();
+            QWheelEvent event(position, viewport->mapToGlobal(position), QPoint(0, pixelY), QPoint(), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(viewport, &event);
+        };
+
+        // 1px and 3px accidental trackpad touches stay below the detach threshold and keep following.
+        sendPixelWheel(1);
+        sendPixelWheel(3);
+        QCoreApplication::processEvents();
+        QVERIFY(!page.m_terminalReviewingHistory);
+        QVERIFY(!followButton->isVisible());
+
+        const int previousBottom = scroll->maximum();
+        page.handleReceivedData(logLine(120));
+        page.handleReceivedData(logLine(121));
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->maximum() > previousBottom);
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(!followButton->isVisible());
+    }
+
+    void wheelUpEntersReviewShowsJumpButtonAndResumesOnClickOrManualBottom()
+    {
+        const QString originalLocale = FluentQt::FluentConfig::instance()->localeName();
+        const auto restoreLocale = qScopeGuard([originalLocale]() { AppI18n::applyLocale(originalLocale); });
+        AppI18n::applyLocale(QStringLiteral("zh_CN"));
+
+        WorkbenchPage page(nullptr, false, false);
+        preparePage(page, true);
+        page.m_terminalView->setLineWrapMode(QTextEdit::WidgetWidth);
+        QVERIFY(page.m_terminalView->scrollDelegate());
+        QCOMPARE(page.m_terminalView->scrollDelegate()->smoothMode(), FluentQt::SmoothMode::NoSmooth);
+
+        for (int row = 0; row < 120; ++row) {
+            page.handleReceivedData(logLine(row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+
+        auto *scroll = page.m_terminalView->verticalScrollBar();
+        auto *followButton = page.m_terminalFollowButton;
+        QVERIFY(scroll->maximum() > 0);
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(!followButton->isVisible());
+        const int previousBottom = scroll->maximum();
+
+        const auto sendWheel = [&page](int angleY) {
+            QWidget *viewport = page.m_terminalView->viewport();
+            const QPointF position = QRectF(viewport->rect()).center();
+            QWheelEvent event(position, viewport->mapToGlobal(position), QPoint(), QPoint(0, angleY), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(viewport, &event);
+        };
+
+        // Wheel up scrolls synchronously with NoSmooth, enters review, and shows the floating pill.
+        sendWheel(120);
+        QVERIFY(scroll->value() < previousBottom);
+        QVERIFY(page.m_terminalReviewingHistory);
+        QVERIFY(followButton->isVisible());
+        QCOMPARE(followButton->text(), QStringLiteral("回到最新"));
+        QCOMPARE(followButton->property("hasNewData").toBool(), false);
+        const QRect viewportBounds = page.m_terminalView->viewport()->geometry();
+        QVERIFY(viewportBounds.contains(followButton->geometry()));
+        QVERIFY(followButton->geometry().right() <= viewportBounds.right() - 12);
+
+        // Incoming Rx and Tx (e.g. loop/auto-reply) preserve reading position and flag new data.
+        const int pausedValue = scroll->value();
+        const QString readingLine = firstVisibleLine(page);
+        page.handleReceivedData(logLine(120));
+        page.appendRecord(WorkbenchPage::RecordDirection::Tx, QByteArrayLiteral("PING\n"));
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), pausedValue);
+        QCOMPARE(firstVisibleLine(page), readingLine);
+        QCOMPARE(followButton->text(), QStringLiteral("有新数据，回到最新"));
+        QCOMPARE(followButton->property("hasNewData").toBool(), true);
+
+        // Switching language updates the pill text and keeps it inside viewport bounds.
+        AppI18n::applyLocale(QStringLiteral("en_US"));
+        QCoreApplication::processEvents();
+        QCOMPARE(followButton->text(), QStringLiteral("New data · Jump to latest"));
+        QVERIFY(page.m_terminalView->viewport()->geometry().contains(followButton->geometry()));
+
+        // A temporary filter that shrinks to one screen hides the pill without dropping review mode.
+        const int txFilterIndex = page.m_terminalFilterCombo->findData(QStringLiteral("tx"));
+        const int allFilterIndex = page.m_terminalFilterCombo->findData(QStringLiteral("all"));
+        QVERIFY(txFilterIndex >= 0 && allFilterIndex >= 0);
+        page.m_terminalFilterCombo->setCurrentIndex(txFilterIndex);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->maximum(), 0);
+        QVERIFY(!followButton->isVisible());
+        QVERIFY(page.m_terminalReviewingHistory);
+        page.m_terminalFilterCombo->setCurrentIndex(allFilterIndex);
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->maximum() > 0);
+        QVERIFY(page.m_terminalReviewingHistory);
+        QVERIFY(followButton->isVisible());
+
+        // Pausing display hides the pill; unpausing restores it while still reviewing.
+        page.m_pauseCheck->setChecked(true);
+        QCoreApplication::processEvents();
+        QVERIFY(!followButton->isVisible());
+        page.m_pauseCheck->setChecked(false);
+        QCoreApplication::processEvents();
+        QVERIFY(followButton->isVisible());
+
+        // Clicking the floating pill jumps to the latest logs and resumes following.
+        followButton->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(!page.m_terminalReviewingHistory);
+        QVERIFY(!followButton->isVisible());
+        const int resumedBottom = scroll->maximum();
+        page.handleReceivedData(logLine(121));
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->maximum() > resumedBottom);
+        QCOMPARE(scroll->value(), scroll->maximum());
+
+        // Rapid +120 then -120 returns cleanly to following with no residual opposite momentum.
+        sendWheel(120);
+        QVERIFY(page.m_terminalReviewingHistory);
+        QVERIFY(followButton->isVisible());
+        sendWheel(-120);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(!page.m_terminalReviewingHistory);
+        QVERIFY(!followButton->isVisible());
+
+        // Dragging the overlay scrollbar to within 2px of maximum re-attaches cleanly.
+        sendWheel(120);
+        QVERIFY(page.m_terminalReviewingHistory);
+        auto *overlayBar = page.m_terminalView->scrollDelegate()->verticalScrollBar();
+        QVERIFY(overlayBar);
+        overlayBar->setValue(overlayBar->maximum() - 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(scroll->value(), scroll->maximum());
+        QVERIFY(!page.m_terminalReviewingHistory);
+        QVERIFY(!followButton->isVisible());
+
+        // Clearing while reviewing resets review state for fresh logs.
+        sendWheel(120);
+        QVERIFY(page.m_terminalReviewingHistory);
+        page.m_clearButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!page.m_terminalReviewingHistory);
+        QVERIFY(!followButton->isVisible());
+        for (int row = 0; row < 120; ++row) {
+            page.handleReceivedData(logLine(200 + row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->maximum() > 0);
+        QCOMPARE(scroll->value(), scroll->maximum());
+
+        // With Auto Scroll unchecked, scrolling never shows the pill or turns Auto Scroll back on.
+        page.m_autoScrollCheck->setChecked(false);
+        QCoreApplication::processEvents();
+        sendWheel(120);
+        QCoreApplication::processEvents();
+        QVERIFY(!followButton->isVisible());
+        scroll->setValue(scroll->maximum());
+        QCoreApplication::processEvents();
+        QVERIFY(!page.m_autoScrollCheck->isChecked());
+        QVERIFY(!followButton->isVisible());
     }
 
     void liveSearchAppendsWithoutRebuildingTheDocument()

@@ -131,6 +131,8 @@ void WorkbenchPage::setTerminalRecordLimit(int count)
     m_maxRecordCount = qBound(1000, count, 50000);
     trimRecords();
     if (m_terminalView) {
+        const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
         trimTerminalDocument();
+        updateTerminalFollowButton();
     }
 }

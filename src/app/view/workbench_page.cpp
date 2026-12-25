@@ -73,6 +73,7 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
         updateFileSendUi(m_fileSendFile.isOpen());
         updateFileProgress();
         renderTerminal();
+        updateTerminalFollowButton();
     });
 
     refreshPorts();
@@ -255,23 +256,24 @@ bool WorkbenchPage::eventFilter(QObject *watched, QEvent *event)
         hideTerminalSearchBar();
         return true;
     }
+    if (watched == m_terminalView && event->type() == QEvent::Resize) {
+        positionTerminalFollowButton();
+    }
     if (m_terminalView && watched == m_terminalView->viewport() && event->type() == QEvent::Resize) {
         positionTerminalSearchBar();
-        if (m_autoScrollCheck && m_autoScrollCheck->isChecked() &&
-            !m_terminalView->property("terminalResizeScrollQueued").toBool()) {
-            m_terminalView->setProperty("terminalResizeScrollQueued", true);
-            const QPointer<TextBrowser> terminalView(m_terminalView);
-            QTimer::singleShot(0, this, [this, terminalView]() {
-                if (!terminalView) {
-                    return;
-                }
-                terminalView->setProperty("terminalResizeScrollQueued", false);
-                if (m_autoScrollCheck && m_autoScrollCheck->isChecked()) {
-                    // Let the editor reflow first, then keep the latest text visible.
-                    auto *scrollBar = terminalView->verticalScrollBar();
-                    scrollBar->setValue(scrollBar->maximum());
-                }
-            });
+        positionTerminalFollowButton();
+        scheduleTerminalTailScroll();
+    }
+    if (m_terminalView && watched == m_terminalView->viewport() && event->type() == QEvent::Wheel) {
+        auto *wheelEvent = static_cast<QWheelEvent *>(event);
+        if (wheelEvent->modifiers() & Qt::ControlModifier) {
+            scheduleTerminalTailScroll();
+        } else if (wheelEvent->angleDelta().isNull() && wheelEvent->pixelDelta().y() != 0) {
+            if (auto *scrollBar = m_terminalView->verticalScrollBar()) {
+                scrollBar->setValue(scrollBar->value() - wheelEvent->pixelDelta().y());
+                wheelEvent->accept();
+                return true;
+            }
         }
     }
     if (watched == m_terminalSearchEdit && event->type() == QEvent::KeyPress) {

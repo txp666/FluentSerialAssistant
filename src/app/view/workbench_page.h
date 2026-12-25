@@ -327,6 +327,14 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void resetTerminalSearchNavigation();
     void moveTerminalSearchMatch(int direction);
     void selectTerminalSearchMatch();
+    bool shouldAutoScrollTerminal() const;
+    void scrollTerminalToEnd();
+    void beginTerminalReview();
+    void resumeTerminalFollow(bool scrollToBottom = true);
+    void handleTerminalScrollValueChanged();
+    void updateTerminalFollowButton();
+    void positionTerminalFollowButton();
+    void scheduleTerminalTailScroll();
     void flushPendingLines();
     // Returns whether the payload was sent; failures have already been shown.
     bool sendCurrentPayload();
@@ -466,6 +474,9 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     qint64 m_fileSendSent = 0;
     int m_terminalStartRecord = 0;
     int m_terminalCurrentSearchMatch = -1;
+    bool m_terminalReviewingHistory = false;
+    bool m_terminalMissedNewData = false;
+    bool m_updatingTerminalScroll = false;
     QDateTime m_connectionStartedAt;
     QTimer m_flushTimer;
     QTimer m_dataTableTimer;
@@ -511,6 +522,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     QList<QWidget *> m_terminalStatsGroups;
     FluentQt::LineEdit *m_terminalSearchEdit = nullptr;
     QWidget *m_terminalSearchBar = nullptr;
+    FluentQt::PushButton *m_terminalFollowButton = nullptr;
     FluentQt::ComboBox *m_terminalFilterCombo = nullptr;
     FluentQt::ComboBox *m_receiveEncodingCombo = nullptr;
     FluentQt::ComboBox *m_frameModeCombo = nullptr;

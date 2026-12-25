@@ -117,10 +117,18 @@ void WorkbenchPage::locateRecordInTerminal(qint64 recordId)
         return;
     }
 
-    QTextCursor cursor(m_terminalView->document());
-    cursor.setPosition(range->position);
-    cursor.setPosition(range->position + range->length, QTextCursor::KeepAnchor);
-    m_terminalView->setTextCursor(cursor);
-    m_terminalView->ensureCursorVisible();
+    {
+        const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
+        QTextCursor cursor(m_terminalView->document());
+        cursor.setPosition(range->position);
+        cursor.setPosition(range->position + range->length, QTextCursor::KeepAnchor);
+        m_terminalView->setTextCursor(cursor);
+        m_terminalView->ensureCursorVisible();
+    }
+    if (auto *scrollBar = m_terminalView->verticalScrollBar(); scrollBar && scrollBar->value() < scrollBar->maximum()) {
+        beginTerminalReview();
+    } else {
+        updateTerminalFollowButton();
+    }
     m_terminalView->setFocus(Qt::OtherFocusReason);
 }

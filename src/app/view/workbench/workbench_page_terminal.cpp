@@ -521,14 +521,18 @@ void WorkbenchPage::trimRecords()
 
 void WorkbenchPage::clearTerminal()
 {
+    const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
     m_rxFrameBuffer.clear();
     m_terminalStartRecord = m_records.size();
     m_pendingRecordIndexes.clear();
     m_terminalSearchMatches.clear();
     m_terminalRecordRanges.clear();
+    m_terminalReviewingHistory = false;
+    m_terminalMissedNewData = false;
     resetTerminalStream();
     resetTerminalSearchNavigation();
     m_terminalView->clear();
+    updateTerminalFollowButton();
     updateCounters();
 }
 
@@ -538,6 +542,8 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
         return;
     }
 
+    const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
+    const bool followTail = shouldAutoScrollTerminal();
     const TerminalSearchQuery query = terminalSearchQuery();
     const int previousSearchMatch = m_terminalCurrentSearchMatch;
     const int previousScroll = m_terminalView->verticalScrollBar()->value();
@@ -578,7 +584,7 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
         return;
     }
 
-    if (!m_autoScrollCheck || m_autoScrollCheck->isChecked()) {
+    if (followTail) {
         cursor.movePosition(QTextCursor::End);
         m_terminalView->setTextCursor(cursor);
         m_terminalView->ensureCursorVisible();
@@ -587,6 +593,7 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
         m_terminalView->verticalScrollBar()->setValue(previousScroll);
         m_terminalView->horizontalScrollBar()->setValue(previousHorizontalScroll);
     }
+    updateTerminalFollowButton();
     updateCounters();
 }
 
@@ -892,14 +899,174 @@ void WorkbenchPage::selectTerminalSearchMatch()
         return;
     }
 
-    m_terminalCurrentSearchMatch = qBound(0, m_terminalCurrentSearchMatch, m_terminalSearchMatches.size() - 1);
-    const TerminalSearchMatch match = m_terminalSearchMatches.at(m_terminalCurrentSearchMatch);
+    {
+        const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
+        m_terminalCurrentSearchMatch = qBound(0, m_terminalCurrentSearchMatch, m_terminalSearchMatches.size() - 1);
+        const TerminalSearchMatch match = m_terminalSearchMatches.at(m_terminalCurrentSearchMatch);
+        QTextCursor cursor(m_terminalView->document());
+        cursor.setPosition(match.position);
+        cursor.setPosition(match.position + match.length, QTextCursor::KeepAnchor);
+        m_terminalView->setTextCursor(cursor);
+        m_terminalView->ensureCursorVisible();
+    }
+    if (auto *scrollBar = m_terminalView->verticalScrollBar(); scrollBar && scrollBar->value() < scrollBar->maximum()) {
+        beginTerminalReview();
+    } else {
+        updateTerminalFollowButton();
+    }
+    updateCounters();
+}
+
+bool WorkbenchPage::shouldAutoScrollTerminal() const
+{
+    return (!m_autoScrollCheck || m_autoScrollCheck->isChecked()) && !m_terminalReviewingHistory;
+}
+
+void WorkbenchPage::scrollTerminalToEnd()
+{
+    if (!m_terminalView) {
+        return;
+    }
+    const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
     QTextCursor cursor(m_terminalView->document());
-    cursor.setPosition(match.position);
-    cursor.setPosition(match.position + match.length, QTextCursor::KeepAnchor);
+    cursor.movePosition(QTextCursor::End);
     m_terminalView->setTextCursor(cursor);
     m_terminalView->ensureCursorVisible();
-    updateCounters();
+    auto *scrollBar = m_terminalView->verticalScrollBar();
+    scrollBar->setValue(scrollBar->maximum());
+}
+
+void WorkbenchPage::beginTerminalReview()
+{
+    if (m_autoScrollCheck && !m_autoScrollCheck->isChecked()) {
+        return;
+    }
+    m_terminalReviewingHistory = true;
+    updateTerminalFollowButton();
+}
+
+void WorkbenchPage::resumeTerminalFollow(bool scrollToBottom)
+{
+    m_terminalReviewingHistory = false;
+    m_terminalMissedNewData = false;
+    if (scrollToBottom && (!m_autoScrollCheck || m_autoScrollCheck->isChecked())) {
+        scrollTerminalToEnd();
+    }
+    updateTerminalFollowButton();
+}
+
+void WorkbenchPage::handleTerminalScrollValueChanged()
+{
+    if (m_updatingTerminalScroll || !m_terminalView) {
+        return;
+    }
+    if (m_terminalView->property("terminalResizeScrollQueued").toBool()) {
+        return;
+    }
+    if (m_autoScrollCheck && !m_autoScrollCheck->isChecked()) {
+        m_terminalReviewingHistory = false;
+        m_terminalMissedNewData = false;
+        updateTerminalFollowButton();
+        return;
+    }
+
+    const auto *scrollBar = m_terminalView->verticalScrollBar();
+    if (!scrollBar) {
+        return;
+    }
+    const int range = scrollBar->maximum() - scrollBar->minimum();
+    if (range <= 0) {
+        return;
+    }
+    const int distanceFromBottom = scrollBar->maximum() - scrollBar->value();
+    const int detachThreshold = qMin(12, qMax(1, (range + 1) / 2));
+    const int attachThreshold = qMin(4, detachThreshold - 1);
+    if (!m_terminalReviewingHistory) {
+        if (distanceFromBottom >= detachThreshold) {
+            beginTerminalReview();
+        }
+    } else if (distanceFromBottom <= attachThreshold) {
+        resumeTerminalFollow(distanceFromBottom > 0);
+    }
+}
+
+void WorkbenchPage::positionTerminalFollowButton()
+{
+    if (!m_terminalFollowButton || !m_terminalView || !m_terminalView->viewport()) {
+        return;
+    }
+    const QRect viewportBounds = m_terminalView->viewport()->geometry();
+    if (viewportBounds.isEmpty()) {
+        return;
+    }
+    constexpr int rightMargin = 18;
+    constexpr int bottomMargin = 12;
+    constexpr int minSideMargin = 8;
+    m_terminalFollowButton->adjustSize();
+    const int maxWidth = qMax(48, viewportBounds.width() - rightMargin - minSideMargin);
+    const int width = qMin(m_terminalFollowButton->sizeHint().width(), maxWidth);
+    m_terminalFollowButton->resize(width, m_terminalFollowButton->height());
+    const int x = qMax(viewportBounds.left() + minSideMargin, viewportBounds.right() - width - rightMargin + 1);
+    const int y = qMax(viewportBounds.top() + minSideMargin,
+                       viewportBounds.bottom() - m_terminalFollowButton->height() - bottomMargin + 1);
+    m_terminalFollowButton->move(x, y);
+    m_terminalFollowButton->raise();
+}
+
+void WorkbenchPage::updateTerminalFollowButton()
+{
+    if (!m_terminalFollowButton) {
+        return;
+    }
+    const auto *scrollBar = m_terminalView ? m_terminalView->verticalScrollBar() : nullptr;
+    const bool hasScrollableHistory = scrollBar && scrollBar->maximum() > scrollBar->minimum();
+    const bool paused = m_pauseCheck && m_pauseCheck->isChecked();
+    const bool autoScrollEnabled = !m_autoScrollCheck || m_autoScrollCheck->isChecked();
+    const bool shouldShow = autoScrollEnabled && m_terminalReviewingHistory && hasScrollableHistory && !paused;
+    if (!shouldShow) {
+        m_terminalFollowButton->hide();
+        return;
+    }
+
+    const QString label = m_terminalMissedNewData ? AppI18n::text("有新数据，回到最新") : AppI18n::text("回到最新");
+    const bool textChanged = m_terminalFollowButton->text() != label;
+    const bool stateChanged = m_terminalFollowButton->property("hasNewData").toBool() != m_terminalMissedNewData;
+    if (textChanged) {
+        m_terminalFollowButton->setText(label);
+        m_terminalFollowButton->setAccessibleName(label);
+    }
+    if (stateChanged) {
+        m_terminalFollowButton->setProperty("hasNewData", m_terminalMissedNewData);
+        FluentStyleSheet::polish(m_terminalFollowButton);
+    }
+    positionTerminalFollowButton();
+    if (!m_terminalFollowButton->isVisible()) {
+        m_terminalFollowButton->show();
+        m_terminalFollowButton->raise();
+    }
+}
+
+void WorkbenchPage::scheduleTerminalTailScroll()
+{
+    if (!m_terminalView || !shouldAutoScrollTerminal() ||
+        m_terminalView->property("terminalResizeScrollQueued").toBool()) {
+        return;
+    }
+    m_terminalView->setProperty("terminalResizeScrollQueued", true);
+    const QPointer<TextBrowser> terminalView(m_terminalView);
+    QTimer::singleShot(0, this, [this, terminalView]() {
+        if (!terminalView) {
+            return;
+        }
+        terminalView->setProperty("terminalResizeScrollQueued", false);
+        if (shouldAutoScrollTerminal()) {
+            const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
+            // Let the editor reflow first, then keep the latest text visible.
+            auto *scrollBar = terminalView->verticalScrollBar();
+            scrollBar->setValue(scrollBar->maximum());
+        }
+        updateTerminalFollowButton();
+    });
 }
 
 void WorkbenchPage::flushPendingLines()
@@ -907,8 +1074,9 @@ void WorkbenchPage::flushPendingLines()
     if (m_pauseCheck->isChecked() || m_pendingRecordIndexes.isEmpty()) {
         return;
     }
+    const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
     const TerminalSearchQuery query = terminalSearchQuery();
-    const bool autoScroll = !m_autoScrollCheck || m_autoScrollCheck->isChecked();
+    const bool autoScroll = shouldAutoScrollTerminal();
     QTextCursor readingAnchor = m_terminalView->cursorForPosition(QPoint(0, 0));
     readingAnchor.setKeepPositionOnInsert(true);
     const int readingAnchorPosition = readingAnchor.position();
@@ -943,7 +1111,7 @@ void WorkbenchPage::flushPendingLines()
     trimTerminalDocument();
     const int removedCharacters = lengthBeforeTrim - m_terminalView->document()->characterCount();
     m_pendingRecordIndexes.clear();
-    if (!wrote) {
+    if (!wrote && removedCharacters <= 0) {
         return;
     }
 
@@ -969,6 +1137,10 @@ void WorkbenchPage::flushPendingLines()
         const int currentAnchorY = m_terminalView->cursorRect(readingAnchor).top();
         scrollBar->setValue(scrollBar->value() + currentAnchorY - anchorY);
         m_terminalView->horizontalScrollBar()->setValue(horizontalScroll);
+        if (wrote && m_terminalReviewingHistory) {
+            m_terminalMissedNewData = true;
+        }
     }
+    updateTerminalFollowButton();
     updateCounters();
 }

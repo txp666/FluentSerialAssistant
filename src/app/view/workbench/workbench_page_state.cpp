@@ -566,6 +566,7 @@ void WorkbenchPage::setTerminalFontFamily(const QString &family) { applyTerminal
 void WorkbenchPage::applyTerminalFont(const QString &family)
 {
     if (m_terminalView) {
+        const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
         const QFont font = AppFontPreferences::terminalFont(family);
         m_terminalView->setFont(font);
         m_terminalView->setCurrentFont(font);
@@ -576,6 +577,7 @@ void WorkbenchPage::applyTerminalFont(const QString &family)
                                 .arg(font.pointSize());
         FluentStyleSheet::setCustomStyleSheet(m_terminalView, qss, qss);
         m_terminalView->viewport()->update();
+        scheduleTerminalTailScroll();
     }
 }
 

@@ -3287,6 +3287,14 @@
         <source>由帧协议模板定义数据字段，按设备地址区分曲线。</source>
         <translation>由帧协议模板定义数据字段，按设备地址区分曲线。</translation>
     </message>
+    <message>
+        <source>回到最新</source>
+        <translation>回到最新</translation>
+    </message>
+    <message>
+        <source>有新数据，回到最新</source>
+        <translation>有新数据，回到最新</translation>
+    </message>
 </context>
 <context>
     <name>FluentQt::RealtimePlotWidget</name>

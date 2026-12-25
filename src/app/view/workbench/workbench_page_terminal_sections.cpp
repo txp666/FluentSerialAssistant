@@ -155,6 +155,9 @@ QWidget *WorkbenchPage::createTerminalSection()
     }
 
     m_terminalView = new TextBrowser(section);
+    if (m_terminalView->scrollDelegate()) {
+        m_terminalView->scrollDelegate()->setSmoothMode(SmoothMode::NoSmooth);
+    }
     m_terminalView->setReadOnly(true);
     m_terminalView->setLineWrapMode(QTextEdit::WidgetWidth);
     m_terminalView->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -273,7 +276,39 @@ QWidget *WorkbenchPage::createTerminalSection()
     searchRow->addWidget(m_terminalFilterCombo, 0, Qt::AlignVCenter);
     searchRow->addWidget(closeButton, 0, Qt::AlignVCenter);
     searchPanel->hide();
+
+    m_terminalFollowButton = new PushButton(icon(FluentIcon::ArrowDown), AppI18n::text("回到最新"), m_terminalView);
+    m_terminalFollowButton->setObjectName(QStringLiteral("terminalFollowTailButton"));
+    m_terminalFollowButton->setAccessibleName(AppI18n::text("回到最新"));
+    m_terminalFollowButton->setFocusPolicy(Qt::NoFocus);
+    m_terminalFollowButton->setCursor(Qt::PointingHandCursor);
+    m_terminalFollowButton->setFixedHeight(30);
+    m_terminalFollowButton->setIconSize(QSize(14, 14));
+    const QString followLightStyle = QStringLiteral(
+        "QPushButton#terminalFollowTailButton { background-color: rgba(243, 243, 243, 242); "
+        "border: 1px solid rgba(170, 170, 170, 185); border-radius: 15px; "
+        "min-height: 28px; max-height: 28px; padding: 4px 14px 5px 34px; color: #1a1a1a; }"
+        "QPushButton#terminalFollowTailButton[hasNewData=\"true\"] { border-color: rgba(0, 120, 212, 200); }"
+        "QPushButton#terminalFollowTailButton:hover { background-color: rgba(232, 232, 232, 252); "
+        "border-color: rgba(0, 120, 212, 210); }"
+        "QPushButton#terminalFollowTailButton:pressed { background-color: rgba(220, 220, 220, 252); }");
+    const QString followDarkStyle = QStringLiteral(
+        "QPushButton#terminalFollowTailButton { background-color: rgba(37, 37, 38, 242); "
+        "border: 1px solid rgba(110, 110, 110, 185); border-radius: 15px; "
+        "min-height: 28px; max-height: 28px; padding: 4px 14px 5px 34px; color: #f3f3f3; }"
+        "QPushButton#terminalFollowTailButton[hasNewData=\"true\"] { border-color: rgba(117, 190, 255, 200); }"
+        "QPushButton#terminalFollowTailButton:hover { background-color: rgba(50, 50, 52, 252); "
+        "border-color: rgba(117, 190, 255, 215); }"
+        "QPushButton#terminalFollowTailButton:pressed { background-color: rgba(30, 30, 32, 252); }");
+    FluentStyleSheet::setCustomStyleSheet(m_terminalFollowButton, followLightStyle, followDarkStyle);
+    m_terminalFollowButton->hide();
+
     m_terminalView->viewport()->installEventFilter(this);
+    connect(m_terminalView->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            &WorkbenchPage::handleTerminalScrollValueChanged);
+    connect(m_terminalView->verticalScrollBar(), &QScrollBar::rangeChanged, this,
+            [this](int, int) { updateTerminalFollowButton(); });
+    connect(m_terminalFollowButton, &PushButton::clicked, this, [this]() { resumeTerminalFollow(true); });
     // Scrolling the viewport moves its children with the text, so incoming data that scrolled the
     // terminal carried the open bar out of view. Put it back at the top right after each scroll.
     for (QScrollBar *scrollBar : {m_terminalView->verticalScrollBar(), m_terminalView->horizontalScrollBar()}) {
