@@ -10,10 +10,14 @@ namespace FluentQt {
 class BodyLabel;
 class CaptionLabel;
 class ComboBox;
+class LineEdit;
 class PushButton;
-class TableView;
-class TextBrowser;
+class SegmentedWidget;
 class SingleDirectionScrollArea;
+class StrongBodyLabel;
+class TableView;
+class TableWidget;
+class TextBrowser;
 } // namespace FluentQt
 class ProtocolTemplateWindow : public QWidget
 {
@@ -22,6 +26,8 @@ class ProtocolTemplateWindow : public QWidget
     explicit ProtocolTemplateWindow(QWidget *editor, QWidget *parent = nullptr,
                                     ProtocolPayloadEditor *payloadEditor = nullptr);
     void setProtocolTemplate(const AppProtocol::ProtocolTemplate &protocolTemplate);
+    void syncTextFieldsFromTemplate(const AppProtocol::ProtocolTemplate &protocolTemplate);
+    void applyTextFieldsToTemplate(AppProtocol::ProtocolTemplate *protocolTemplate) const;
     void setConfigurationError(const QString &error);
     void setSampleHex(const QString &hex);
     QString sampleHex() const;
@@ -31,13 +37,21 @@ class ProtocolTemplateWindow : public QWidget
 
   signals:
     void createPlotRequested();
+    void textConfigChanged();
 
   protected:
     void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
+    QWidget *createTextEditorPage(QWidget *parent);
+    void updateFormatModeUi();
+    void onTextConfigEdited(bool formatSwitched = false);
+    void addTextFieldRow(const AppProtocol::TextField &field);
+    void addDefaultTextField();
+    void removeSelectedTextFields();
     void updatePreview();
+    void updateTextPreview();
     void updateResultColumnWidths();
     void selectSection(const QString &kind, int field = -1);
     void updateInspector();
@@ -45,6 +59,9 @@ class ProtocolTemplateWindow : public QWidget
     QString m_configurationError;
     QByteArray m_lastFrame;
     QPlainTextEdit *m_sampleEdit = nullptr;
+    FluentQt::StrongBodyLabel *m_sampleHeading = nullptr;
+    FluentQt::CaptionLabel *m_positionHint = nullptr;
+    QWidget *m_binaryFieldBar = nullptr;
     FluentQt::TextBrowser *m_structureView = nullptr;
     FluentQt::TableView *m_resultTable = nullptr;
     QStandardItemModel *m_resultModel = nullptr;
@@ -54,7 +71,17 @@ class ProtocolTemplateWindow : public QWidget
     FluentQt::PushButton *m_lastFrameButton = nullptr;
     FluentQt::PushButton *m_removeFieldButton = nullptr;
     FluentQt::PushButton *m_createPlotButton = nullptr;
+    FluentQt::SegmentedWidget *m_formatSegment = nullptr;
+    QStackedWidget *m_formatStack = nullptr;
     FluentQt::ComboBox *m_sectionCombo = nullptr;
+    FluentQt::LineEdit *m_textPrefixEdit = nullptr;
+    FluentQt::LineEdit *m_textDelimiterEdit = nullptr;
+    FluentQt::ComboBox *m_textTerminatorCombo = nullptr;
+    FluentQt::LineEdit *m_textAddressColumnEdit = nullptr;
+    FluentQt::ComboBox *m_textChecksumCombo = nullptr;
+    FluentQt::TableWidget *m_textFieldsTable = nullptr;
+    FluentQt::PushButton *m_textAddFieldButton = nullptr;
+    FluentQt::PushButton *m_textRemoveFieldButton = nullptr;
     QList<FluentQt::PushButton *> m_addFieldButtons;
     ProtocolPayloadEditor *m_payloadEditor = nullptr;
     FluentQt::SingleDirectionScrollArea *m_editorScroll = nullptr;
@@ -65,4 +92,6 @@ class ProtocolTemplateWindow : public QWidget
     bool m_internalPayloadEditor = false;
     bool m_refreshing = false;
     bool m_generatedSample = true;
+    bool m_syncingTextUi = false;
+    bool m_inTextConfigEdit = false;
 };

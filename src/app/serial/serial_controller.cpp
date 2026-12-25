@@ -45,7 +45,10 @@ SerialController::SerialController(QObject *parent) : QObject(parent)
         }
     });
 
-    connect(&m_port, &QSerialPort::bytesWritten, this, &SerialController::writeQueued);
+    connect(&m_port, &QSerialPort::bytesWritten, this, [this](qint64 bytes) {
+        flushPendingWrites();
+        emit writeQueued(bytes);
+    });
     connect(&m_port, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError error) {
         if (error == QSerialPort::NoError) {
             return;
@@ -112,6 +115,7 @@ bool SerialController::openPort(const SerialPortConfig &config)
         closePort();
     }
 
+    m_pendingTxBytes.clear();
     m_virtualError.clear();
     if (VirtualSerialPair::isVirtualPort(config.portName)) {
         m_virtualPortName = config.portName;
@@ -148,6 +152,7 @@ bool SerialController::openPort(const SerialPortConfig &config)
 
 void SerialController::closePort()
 {
+    m_pendingTxBytes.clear();
     if (m_virtualOpen) {
         m_virtualOpen = false;
         VirtualSerialPair::instance()->release(this);
@@ -183,6 +188,13 @@ bool SerialController::writeData(const QByteArray &data, QString *error)
         }
         return true;
     }
+    if (data.isEmpty()) {
+        return true;
+    }
+    if (!m_pendingTxBytes.isEmpty()) {
+        m_pendingTxBytes.append(data);
+        return flushPendingWrites(error);
+    }
     const qint64 written = m_port.write(data);
     if (written < 0) {
         if (error) {
@@ -191,10 +203,37 @@ bool SerialController::writeData(const QByteArray &data, QString *error)
         emit errorOccurred(m_port.errorString());
         return false;
     }
+    if (written < data.size()) {
+        m_pendingTxBytes.append(data.constData() + written, data.size() - written);
+    }
     return true;
 }
 
-qint64 SerialController::bytesToWrite() const { return m_virtualOpen ? 0 : m_port.bytesToWrite(); }
+bool SerialController::flushPendingWrites(QString *error)
+{
+    if (!m_port.isOpen() || m_pendingTxBytes.isEmpty()) {
+        return true;
+    }
+    const qint64 written = m_port.write(m_pendingTxBytes);
+    if (written < 0) {
+        const QString message = m_port.errorString();
+        m_pendingTxBytes.clear();
+        if (error) {
+            *error = message;
+        }
+        emit errorOccurred(message);
+        return false;
+    }
+    if (written > 0) {
+        m_pendingTxBytes.remove(0, static_cast<qsizetype>(written));
+    }
+    return true;
+}
+
+qint64 SerialController::bytesToWrite() const
+{
+    return m_virtualOpen ? 0 : m_port.bytesToWrite() + m_pendingTxBytes.size();
+}
 
 bool SerialController::setRequestToSend(bool enabled)
 {

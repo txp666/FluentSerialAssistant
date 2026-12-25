@@ -659,6 +659,300 @@ class WorkbenchReliabilityTest : public QObject
         }
         QCOMPARE(fontCards, 2);
     }
+
+    void createThreeMacroStepsCopyAndEdit()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        QCOMPARE(page.m_macroList->currentRow(), -1);
+        QCOMPARE(page.m_macroSaveButton->text(), AppI18n::text("添加"));
+        QVERIFY(!page.m_macroCopyButton->isEnabled());
+
+        for (int number = 1; number <= 3; ++number) {
+            page.m_macroNameEdit->setText(QStringLiteral("Step %1").arg(number));
+            page.m_macroPayloadEdit->setPlainText(QStringLiteral("CMD%1").arg(number));
+            page.m_macroSaveButton->click();
+            QCOMPARE(page.m_macroSteps.size(), number);
+            QCOMPARE(page.m_macroList->count(), number);
+            QCOMPARE(page.m_macroList->currentRow(), -1);
+            QCOMPARE(page.m_macroSaveButton->text(), AppI18n::text("添加"));
+            QVERIFY(page.m_macroNameEdit->text().isEmpty());
+            QVERIFY(page.m_macroPayloadEdit->toPlainText().isEmpty());
+        }
+
+        page.m_macroList->setCurrentRow(1);
+        QCOMPARE(page.m_macroSaveButton->text(), AppI18n::text("保存"));
+        QVERIFY(page.m_macroCopyButton->isEnabled());
+        QCOMPARE(page.m_macroNameEdit->text(), QStringLiteral("Step 2"));
+        page.m_macroPayloadEdit->setPlainText(QStringLiteral("CMD2_EDITED"));
+        page.m_macroSaveButton->click();
+        QCOMPARE(page.m_macroSteps.size(), 3);
+        QCOMPARE(page.m_macroSteps.at(1).payload, QStringLiteral("CMD2_EDITED"));
+        QCOMPARE(page.m_macroList->currentRow(), 1);
+
+        page.m_macroCopyButton->click();
+        QCOMPARE(page.m_macroList->currentRow(), -1);
+        QCOMPARE(page.m_macroSaveButton->text(), AppI18n::text("添加"));
+        QVERIFY(!page.m_macroCopyButton->isEnabled());
+        QCOMPARE(page.m_macroNameEdit->text(), AppI18n::text("%1 副本").arg(QStringLiteral("Step 2")));
+        QCOMPARE(page.m_macroPayloadEdit->toPlainText(), QStringLiteral("CMD2_EDITED"));
+        page.m_macroSaveButton->click();
+        QCOMPARE(page.m_macroSteps.size(), 4);
+
+        page.m_macroList->setCurrentRow(0);
+        QCOMPARE(page.m_macroSaveButton->text(), AppI18n::text("保存"));
+        page.m_macroNewButton->click();
+        QCOMPARE(page.m_macroList->currentRow(), -1);
+        QCOMPARE(page.m_macroSaveButton->text(), AppI18n::text("添加"));
+        QVERIFY(page.m_macroNameEdit->text().isEmpty());
+
+        WorkbenchPage restored(nullptr, true, false);
+        QCOMPARE(restored.m_macroSteps.size(), 4);
+        QCOMPARE(restored.m_macroList->currentRow(), 0);
+        QCOMPARE(restored.m_macroNameEdit->text(), QStringLiteral("Step 1"));
+        QCOMPARE(restored.m_macroSteps.at(1).payload, QStringLiteral("CMD2_EDITED"));
+        QCOMPARE(restored.m_macroSteps.at(3).name, AppI18n::text("%1 副本").arg(QStringLiteral("Step 2")));
+    }
+
+    void offlineSavedPortDoesNotAutoConnectOtherPort()
+    {
+        VirtualSerialPair::instance()->setEnabled(true);
+        AppSettings settings;
+        settings.setValue(QStringLiteral("serial/portName"), QStringLiteral("COM999"));
+        settings.setValue(QStringLiteral("serial/autoOpen"), true);
+        settings.sync();
+
+        WorkbenchPage page(nullptr, true, true);
+        QTest::qWait(350);
+        QVERIFY(!page.m_serial.isOpen());
+        QVERIFY(page.currentSerialConfig().portName.isEmpty());
+        QVERIFY2(page.m_portCombo->currentText().contains(QStringLiteral("COM999")),
+                 qPrintable(page.m_portCombo->currentText()));
+    }
+
+    void checksumAutoAppendAppliesOnlyToManualSend()
+    {
+        WorkbenchPage device(nullptr, false, false);
+        WorkbenchPage peer(nullptr, false, false);
+        connectVirtualPort(device, VirtualSerialPair::portAName());
+        connectVirtualPort(peer, VirtualSerialPair::portBName());
+        device.m_checksumAlgorithmCombo->setCurrentIndex(
+            device.m_checksumAlgorithmCombo->findData(QStringLiteral("sum8")));
+        device.m_checksumAppendCheck->setChecked(true);
+        device.m_hexSendCheck->setChecked(true);
+        device.m_lineEndingCombo->setCurrentIndex(device.m_lineEndingCombo->findData(QStringLiteral("none")));
+        const auto lastRx = [&peer]() { return peer.controlRecords(1, QStringLiteral("rx")).first().bytes; };
+
+        device.m_sendEdit->setPlainText(QStringLiteral("01 02 03"));
+        QVERIFY(device.sendCurrentPayload());
+        QTRY_COMPARE(peer.controlStatus().receivedBytes, 4);
+        QCOMPARE(lastRx(), QByteArray::fromHex("01020306"));
+
+        WorkbenchPage::SendPacket packet;
+        packet.name = QStringLiteral("pkt");
+        packet.mode = QStringLiteral("hex");
+        packet.payload = QStringLiteral("01 02 03");
+        packet.lineEnding = QStringLiteral("none");
+        QVERIFY(device.sendPacketPayload(packet));
+        QTRY_COMPARE(peer.controlStatus().receivedBytes, 7);
+        QCOMPARE(lastRx(), QByteArray::fromHex("010203"));
+
+        WorkbenchPage::MacroStep step;
+        step.name = QStringLiteral("macro");
+        step.mode = QStringLiteral("hex");
+        step.payload = QStringLiteral("04 05 06");
+        step.lineEnding = QStringLiteral("none");
+        step.responseMode = QStringLiteral("text");
+        device.m_macroSteps = {step};
+        device.startMacroSequence();
+        QTRY_VERIFY(!device.m_macroRunning);
+        QTRY_COMPARE(peer.controlStatus().receivedBytes, 10);
+        QCOMPARE(lastRx(), QByteArray::fromHex("040506"));
+
+        WorkbenchPage::AutoReplyRule rule;
+        rule.name = QStringLiteral("reply");
+        rule.responseMode = QStringLiteral("hex");
+        rule.responsePayload = QStringLiteral("07 08 09");
+        rule.lineEnding = QStringLiteral("none");
+        device.sendAutoReplyRule(rule);
+        QTRY_COMPARE(peer.controlStatus().receivedBytes, 13);
+        QCOMPARE(lastRx(), QByteArray::fromHex("070809"));
+
+        QString error;
+        QVERIFY2(
+            device.sendScriptPayload(QStringLiteral("0A 0B 0C"), QStringLiteral("hex"), QStringLiteral("none"), &error),
+            qPrintable(error));
+        QTRY_COMPARE(peer.controlStatus().receivedBytes, 16);
+        QCOMPARE(lastRx(), QByteArray::fromHex("0A0B0C"));
+    }
+
+    void preConnectionLineStatesAndReceiveCaptureFilename()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        QVERIFY(!page.m_serial.isOpen());
+        QVERIFY(page.m_dtrCheck->isEnabled());
+        QVERIFY(page.m_rtsCheck->isEnabled());
+
+        page.m_dtrCheck->setChecked(true);
+        page.m_rtsCheck->setChecked(true);
+        QVERIFY(page.currentSerialConfig().dataTerminalReady);
+        QVERIFY(page.currentSerialConfig().requestToSend);
+        QVERIFY(AppSettings().value(QStringLiteral("serial/dtr")).toBool());
+        QVERIFY(AppSettings().value(QStringLiteral("serial/rts")).toBool());
+
+        page.m_flowControlCombo->setCurrentIndex(
+            page.m_flowControlCombo->findData(static_cast<int>(QSerialPort::HardwareControl)));
+        QVERIFY(!page.m_rtsCheck->isEnabled());
+        QVERIFY(page.m_dtrCheck->isEnabled());
+        page.m_flowControlCombo->setCurrentIndex(
+            page.m_flowControlCombo->findData(static_cast<int>(QSerialPort::NoFlowControl)));
+        QVERIFY(page.m_rtsCheck->isEnabled());
+
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        AppSettings settings;
+        settings.setValue(QStringLiteral("export/folder"), folder.path());
+        settings.sync();
+        page.m_saveReceiveCheck->setChecked(true);
+        connectVirtualPort(page, VirtualSerialPair::portBName());
+        const QStringList files = QDir(folder.path()).entryList(QDir::Files);
+        QCOMPARE(files.size(), 1);
+        const QRegularExpression pattern(QStringLiteral("^serial_rx_VIRTUAL-B_\\d{8}_\\d{6}_\\d{3}\\.bin$"));
+        QVERIFY2(pattern.match(files.first()).hasMatch(), qPrintable(files.first()));
+    }
+
+    void multiTabWorkspacePersistsOrderAliasesAndDoesNotClobberOnOtherTabClose()
+    {
+        {
+            WorkbenchSessionsPage sessions;
+            auto *tabs = sessions.findChild<FluentQt::TabWidget *>();
+            QVERIFY(tabs);
+            QCOMPARE(tabs->count(), 1);
+
+            auto *tab0 = qobject_cast<WorkbenchPage *>(tabs->widget(0));
+            QVERIFY(tab0);
+            tab0->m_baudCombo->setCurrentText(QStringLiteral("921600"));
+            tab0->m_displayModeSegment->setCurrentItem(QStringLiteral("hex"));
+            sessions.renameSession(0, QStringLiteral("Bootloader"));
+
+            WorkbenchPage *tab1 = sessions.addBlankSession();
+            QVERIFY(tab1);
+            tab1->m_baudCombo->setCurrentText(QStringLiteral("460800"));
+            tab1->m_displayModeSegment->setCurrentItem(QStringLiteral("mixed"));
+            sessions.renameSession(1, QStringLiteral("MotorBus"));
+
+            WorkbenchPage *tab2 = sessions.addBlankSession();
+            QVERIFY(tab2);
+            tab2->m_baudCombo->setCurrentText(QStringLiteral("57600"));
+            tab2->m_displayModeSegment->setCurrentItem(QStringLiteral("text"));
+            sessions.renameSession(2, QStringLiteral("SensorLog"));
+
+            tabs->setCurrentIndex(0);
+            sessions.saveSettings();
+            QCOMPARE(AppSettings().value(QStringLiteral("serial/baudRate")).toString(), QStringLiteral("921600"));
+
+            // Closing a non-current tab must not clobber the active tab's legacy settings.
+            QVERIFY(sessions.closeSession(2, false));
+            QCOMPARE(tabs->count(), 2);
+            QCOMPARE(AppSettings().value(QStringLiteral("serial/baudRate")).toString(), QStringLiteral("921600"));
+        }
+
+        WorkbenchSessionsPage restored;
+        auto *tabs = restored.findChild<FluentQt::TabWidget *>();
+        QVERIFY(tabs);
+        QCOMPARE(tabs->count(), 2);
+        QCOMPARE(tabs->currentIndex(), 0);
+
+        auto *restored0 = qobject_cast<WorkbenchPage *>(tabs->widget(0));
+        auto *restored1 = qobject_cast<WorkbenchPage *>(tabs->widget(1));
+        QVERIFY(restored0 && restored1);
+        QCOMPARE(restored0->customAlias(), QStringLiteral("Bootloader"));
+        QCOMPARE(restored0->m_baudCombo->currentText(), QStringLiteral("921600"));
+        QCOMPARE(restored0->currentDisplayMode(), QStringLiteral("hex"));
+        QVERIFY(tabs->tabText(0).startsWith(QStringLiteral("Bootloader")));
+
+        QCOMPARE(restored1->customAlias(), QStringLiteral("MotorBus"));
+        QCOMPARE(restored1->m_baudCombo->currentText(), QStringLiteral("460800"));
+        QCOMPARE(restored1->currentDisplayMode(), QStringLiteral("mixed"));
+        QVERIFY(tabs->tabText(1).startsWith(QStringLiteral("MotorBus")));
+    }
+
+    void dualCapByteBudgetEvictsOversizedRecords()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.m_pauseCheck->setChecked(true);
+        page.setTerminalRecordLimit(20000);
+        page.setTerminalRecordByteLimit(16 * 1024);
+
+        const QByteArray chunk(1024, 'A');
+        for (int i = 0; i < 20; ++i) {
+            page.appendRecord(WorkbenchPage::RecordDirection::Rx, chunk);
+        }
+        QVERIFY(page.m_records.size() > 0);
+        QVERIFY(page.m_records.size() < 20);
+        QVERIFY(page.m_retainedRecordBytes <= 16 * 1024);
+
+        // Even a single record exceeding the byte cap is kept rather than emptying the buffer.
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray(32 * 1024, 'B'));
+        QCOMPARE(page.m_records.size(), 1);
+        QCOMPARE(page.m_records.first().bytes.size(), qsizetype(32 * 1024));
+    }
+
+    void fileSendBlocksConcurrentManualAndAutomationWrites()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QFile file(folder.filePath(QStringLiteral("firmware.bin")));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray payload(4096, 'Z');
+        QCOMPARE(file.write(payload), qint64(payload.size()));
+        file.close();
+
+        WorkbenchPage page(nullptr, false, false);
+        WorkbenchPage peer(nullptr, false, false);
+        connectVirtualPort(page, VirtualSerialPair::portAName());
+        connectVirtualPort(peer, VirtualSerialPair::portBName());
+
+        page.m_loopIntervalEdit->setText(QStringLiteral("50"));
+        page.m_loopCheck->setChecked(true);
+        QVERIFY(page.m_loopTimer.isActive());
+
+        page.m_filePathEdit->setText(file.fileName());
+        setNumberEditValue(page.m_fileChunkSizeEdit, 64, 1, 65536);
+        setNumberEditValue(page.m_fileIntervalEdit, 500, 0, 60000);
+        page.startFileSend();
+
+        QVERIFY(page.isFileSendActive());
+        QVERIFY(!page.m_loopCheck->isChecked());
+        QVERIFY(!page.m_loopTimer.isActive());
+
+        const qint64 txBefore = page.controlStatus().transmittedBytes;
+        page.m_sendEdit->setPlainText(QStringLiteral("manual"));
+        QVERIFY(!page.sendCurrentPayload());
+
+        QString error;
+        QVERIFY(!page.controlSendBytes(QByteArrayLiteral("ctrl"), QString(), &error));
+        QVERIFY(!error.isEmpty());
+
+        error.clear();
+        QVERIFY(
+            !page.sendScriptPayload(QStringLiteral("script"), QStringLiteral("text"), QStringLiteral("none"), &error));
+        QVERIFY(!error.isEmpty());
+
+        page.sendModbusRequest();
+        savePacket(page, QStringLiteral("pkt"));
+        page.sendPacket(0);
+        page.sendSelectedPackets();
+        saveMacroStep(page, QStringLiteral("step"));
+        page.startMacroSequence();
+        QVERIFY(!page.m_macroRunning);
+
+        QCOMPARE(page.controlStatus().transmittedBytes, txBefore);
+
+        page.cancelFileSend();
+        QVERIFY(!page.isFileSendActive());
+        QVERIFY(page.sendCurrentPayload());
+        QVERIFY(page.controlStatus().transmittedBytes > txBefore);
+    }
 };
 
 QTEST_MAIN(WorkbenchReliabilityTest)

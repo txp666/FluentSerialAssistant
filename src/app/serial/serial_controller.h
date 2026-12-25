@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtSerialPort/QSerialPort>
@@ -61,7 +62,10 @@ class SerialController : public QObject
     void errorOccurred(const QString &message);
 
   private:
+    bool flushPendingWrites(QString *error = nullptr);
+
     QSerialPort m_port;
+    QByteArray m_pendingTxBytes;
     QString m_virtualPortName;
     QString m_virtualError;
     bool m_virtualOpen = false;

@@ -303,6 +303,127 @@ class WorkbenchDataTableTest : public QObject
         QCOMPARE(window->m_model->index(0, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 10000);
         QCOMPARE(window->m_model->index(49999, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 59999);
     }
+
+    void pauseFreezesLiveAppendsAndChecksumSwitchAvoidsModelReset()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.m_pauseCheck->setChecked(true);
+        for (int i = 0; i < 5; ++i) {
+            page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray("r") + QByteArray::number(i));
+        }
+        page.showDataTableWindow();
+        auto *window = page.m_dataTableWindow;
+        QCOMPARE(window->m_model->rowCount(), 5);
+
+        QSignalSpy resets(window->m_model, &QAbstractItemModel::modelReset);
+        QSignalSpy inserts(window->m_model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy dataChanged(window->m_model, &QAbstractItemModel::dataChanged);
+
+        window->setPaused(true);
+        QVERIFY(window->isPaused());
+        for (int i = 5; i < 15; ++i) {
+            page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray("r") + QByteArray::number(i));
+        }
+        page.flushDataTableWindow();
+        QTest::qWait(80);
+        QCOMPARE(window->m_model->rowCount(), 5);
+        QCOMPARE(inserts.size(), 0);
+
+        window->setPaused(false);
+        QVERIFY(!window->isPaused());
+        QTRY_COMPARE(window->m_model->rowCount(), 15);
+        QCOMPARE(inserts.size(), 1);
+        QCOMPARE(resets.size(), 0);
+
+        const QString before = window->m_model->index(0, DataTableModel::ChecksumColumn).data().toString();
+        dataChanged.clear();
+        const int nextAlgorithm =
+            (page.m_checksumAlgorithmCombo->currentIndex() + 1) % page.m_checksumAlgorithmCombo->count();
+        page.m_checksumAlgorithmCombo->setCurrentIndex(nextAlgorithm);
+        QCOMPARE(resets.size(), 0);
+        QVERIFY(!dataChanged.isEmpty());
+        const QString after = window->m_model->index(0, DataTableModel::ChecksumColumn).data().toString();
+        QVERIFY(after != before);
+    }
+
+    void toolbarLayoutDoesNotJitterWhenRowCountsAndDeltaChange()
+    {
+        AppSettings settings;
+        settings.setValue(QStringLiteral("terminal/maxRecords"), 5000);
+        settings.sync();
+
+        WorkbenchPage page(nullptr, false, false);
+        page.m_pauseCheck->setChecked(true);
+        page.showDataTableWindow();
+        auto *window = page.m_dataTableWindow;
+        window->resize(1080, 680);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCoreApplication::processEvents();
+
+        const QList<QWidget *> controls = {window->m_filterEdit, window->m_directionCombo, window->m_pauseButton,
+                                           window->m_copyButton, window->m_copyHexButton,  window->m_locateButton};
+        struct Geometry
+        {
+            int x = 0;
+            int width = 0;
+        };
+        const auto capture = [&controls]() {
+            QList<Geometry> result;
+            result.reserve(controls.size());
+            for (const QWidget *widget : controls) {
+                result.append({widget->x(), widget->width()});
+            }
+            return result;
+        };
+        const auto verifyStable = [&](const QList<Geometry> &baseline, const char *stage) {
+            const QList<Geometry> current = capture();
+            for (int i = 0; i < controls.size(); ++i) {
+                QVERIFY2(current.at(i).x == baseline.at(i).x && current.at(i).width == baseline.at(i).width,
+                         qPrintable(QStringLiteral("Stage %1 widget %2 moved: (%3, %4) != (%5, %6)")
+                                        .arg(QLatin1String(stage))
+                                        .arg(i)
+                                        .arg(current.at(i).x)
+                                        .arg(current.at(i).width)
+                                        .arg(baseline.at(i).x)
+                                        .arg(baseline.at(i).width)));
+            }
+        };
+
+        const QList<Geometry> baseline = capture();
+
+        const auto appendUpTo = [&](int targetCount, const char *stage) {
+            while (page.m_records.size() < targetCount) {
+                page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArrayLiteral("frame"));
+            }
+            page.flushDataTableWindow();
+            QCoreApplication::processEvents();
+            QCOMPARE(window->m_model->rowCount(), targetCount);
+            verifyStable(baseline, stage);
+        };
+
+        appendUpTo(1, "1-row");
+        appendUpTo(9, "9-rows");
+        appendUpTo(100, "100-rows");
+        appendUpTo(1500, "1500-rows");
+
+        window->setPaused(true);
+        QCoreApplication::processEvents();
+        verifyStable(baseline, "paused");
+
+        window->setPaused(false);
+        QCoreApplication::processEvents();
+        verifyStable(baseline, "resumed");
+
+        window->m_table->clearSelection();
+        const QModelIndex first = window->m_proxy->index(0, 0);
+        const QModelIndex later = window->m_proxy->index(10, 0);
+        window->m_table->selectionModel()->select(first, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        window->m_table->selectionModel()->select(later, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_statusLabel->text().contains(QStringLiteral("Δt")));
+        verifyStable(baseline, "delta-t-selected");
+    }
 };
 
 QTEST_MAIN(WorkbenchDataTableTest)

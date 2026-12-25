@@ -1,5 +1,7 @@
 #include "app/view/data_table_model.h"
 
+#include "app/core/hex_utils.h"
+
 #include <QtCore/QPersistentModelIndex>
 #include <QtTest/QAbstractItemModelTester>
 #include <QtTest/QSignalSpy>
@@ -47,6 +49,8 @@ class DataTableModelTest : public QObject
     void filterAndNumericSort();
     void localTimestampsKeepNumericSortValues();
     void emptyFilterDoesNotBuildSearchText();
+    void lazyBytesFormattingAndChecksumConfigUpdatesInPlace();
+    void spaceInsensitiveHexFilterMatchesBytesAndSpacedHex();
 };
 
 void DataTableModelTest::displayAndReset()
@@ -252,6 +256,119 @@ void DataTableModelTest::emptyFilterDoesNotBuildSearchText()
     proxy.setFilters(QStringLiteral(" LINE "), QStringLiteral("all"));
     QCOMPARE(proxy.rowCount(), 2);
     QCOMPARE(model.searchRequests, previousRequests);
+}
+
+void DataTableModelTest::lazyBytesFormattingAndChecksumConfigUpdatesInPlace()
+{
+    DataTableModel model;
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+    QSignalSpy changedSpy(&model, &QAbstractItemModel::dataChanged);
+
+    DataTableRecord lazyRow;
+    lazyRow.recordIndex = 10;
+    lazyRow.timestamp = QDateTime::fromMSecsSinceEpoch(1700000000100);
+    lazyRow.direction = QStringLiteral("RX");
+    lazyRow.bytes = QByteArray::fromHex("01ab0304");
+    lazyRow.text = QStringLiteral("lazy");
+
+    DataTableRecord explicitRow = record(11, 2, QStringLiteral("TX"));
+    explicitRow.bytes = QByteArray::fromHex("5566");
+
+    model.setRecords({lazyRow, explicitRow});
+    QCOMPARE(resetSpy.count(), 1);
+    QCOMPARE(model.checksumAlgorithmKey(), AppChecksum::defaultAlgorithmKey());
+    QCOMPARE(model.checksumByteOrder(), AppChecksum::ByteOrder::LittleEndian);
+
+    QCOMPARE(model.index(0, DataTableModel::LengthColumn).data().toString(), QStringLiteral("4"));
+    QCOMPARE(model.index(0, DataTableModel::LengthColumn).data(DataTableModel::SortRole).toInt(), 4);
+    QCOMPARE(model.index(0, DataTableModel::HexColumn).data().toString(), QStringLiteral("01 AB 03 04"));
+
+    const auto leResult =
+        AppChecksum::calculate(lazyRow.bytes, AppChecksum::defaultAlgorithmKey(), AppChecksum::ByteOrder::LittleEndian);
+    const QString expectedLe = QStringLiteral("%1: %2").arg(
+        AppChecksum::labelForAlgorithm(AppChecksum::defaultAlgorithmKey()), bytesToHex(leResult.bytes));
+    QCOMPARE(model.index(0, DataTableModel::ChecksumColumn).data().toString(), expectedLe);
+    QCOMPARE(model.index(1, DataTableModel::ChecksumColumn).data().toString(), QStringLiteral("CRC16: 34 12"));
+
+    // Updating byte order must emit dataChanged on ChecksumColumn without resetting the model.
+    const QPersistentModelIndex persistent(model.index(0, DataTableModel::ChecksumColumn));
+    model.setChecksumConfig(AppChecksum::defaultAlgorithmKey(), AppChecksum::ByteOrder::BigEndian);
+    QCOMPARE(resetSpy.count(), 1);
+    QCOMPARE(changedSpy.count(), 1);
+    QVERIFY(persistent.isValid());
+    QCOMPARE(changedSpy.last().at(0).toModelIndex(), model.index(0, DataTableModel::ChecksumColumn));
+    QCOMPARE(changedSpy.last().at(1).toModelIndex(), model.index(1, DataTableModel::ChecksumColumn));
+    QCOMPARE(model.checksumByteOrder(), AppChecksum::ByteOrder::BigEndian);
+
+    const auto beResult =
+        AppChecksum::calculate(lazyRow.bytes, AppChecksum::defaultAlgorithmKey(), AppChecksum::ByteOrder::BigEndian);
+    const QString expectedBe = QStringLiteral("%1: %2").arg(
+        AppChecksum::labelForAlgorithm(AppChecksum::defaultAlgorithmKey()), bytesToHex(beResult.bytes));
+    QVERIFY(expectedBe != expectedLe);
+    QCOMPARE(model.index(0, DataTableModel::ChecksumColumn).data().toString(), expectedBe);
+    QCOMPARE(model.index(1, DataTableModel::ChecksumColumn).data().toString(), QStringLiteral("CRC16: 34 12"));
+    QVERIFY(
+        model.index(0, 0).data(DataTableModel::SearchRole).toString().contains(bytesToHex(beResult.bytes).toLower()));
+
+    // No-op config change does not emit dataChanged.
+    model.setChecksumConfig(AppChecksum::defaultAlgorithmKey(), AppChecksum::ByteOrder::BigEndian);
+    QCOMPARE(changedSpy.count(), 1);
+
+    // Switching algorithm updates lazy rows in place.
+    model.setChecksumConfig(QStringLiteral("sum8"), AppChecksum::ByteOrder::LittleEndian);
+    QCOMPARE(resetSpy.count(), 1);
+    QCOMPARE(changedSpy.count(), 2);
+    QCOMPARE(model.checksumAlgorithmKey(), QStringLiteral("sum8"));
+    const auto sumResult =
+        AppChecksum::calculate(lazyRow.bytes, QStringLiteral("sum8"), AppChecksum::ByteOrder::LittleEndian);
+    const QString expectedSum = QStringLiteral("%1: %2").arg(AppChecksum::labelForAlgorithm(QStringLiteral("sum8")),
+                                                             bytesToHex(sumResult.bytes));
+    QCOMPARE(model.index(0, DataTableModel::ChecksumColumn).data().toString(), expectedSum);
+}
+
+void DataTableModelTest::spaceInsensitiveHexFilterMatchesBytesAndSpacedHex()
+{
+    DataTableModel model;
+    DataTableFilterModel proxy;
+    proxy.setSourceModel(&model);
+    QAbstractItemModelTester tester(&proxy, QAbstractItemModelTester::FailureReportingMode::QtTest);
+
+    DataTableRecord lazyRow;
+    lazyRow.recordIndex = 0;
+    lazyRow.timestamp = QDateTime::fromMSecsSinceEpoch(1700000001000);
+    lazyRow.direction = QStringLiteral("RX");
+    lazyRow.bytes = QByteArray::fromHex("01ab03");
+    lazyRow.text = QStringLiteral("first");
+
+    DataTableRecord spacedRow = record(1, 4, QStringLiteral("TX"));
+    spacedRow.hex = QStringLiteral("DE AD BE EF");
+    spacedRow.text = QStringLiteral("second");
+
+    model.setRecords({lazyRow, spacedRow});
+
+    proxy.setFilters(QStringLiteral("01ab"), QStringLiteral("all"));
+    QCOMPARE(proxy.rowCount(), 1);
+    QCOMPARE(proxy.index(0, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 0LL);
+
+    proxy.setFilters(QStringLiteral("0x01AB"), QStringLiteral("all"));
+    QCOMPARE(proxy.rowCount(), 1);
+    QCOMPARE(proxy.index(0, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 0LL);
+
+    proxy.setFilters(QStringLiteral("01:ab-03"), QStringLiteral("all"));
+    QCOMPARE(proxy.rowCount(), 1);
+    QCOMPARE(proxy.index(0, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 0LL);
+
+    proxy.setFilters(QStringLiteral("0xDEADBEEF"), QStringLiteral("all"));
+    QCOMPARE(proxy.rowCount(), 1);
+    QCOMPARE(proxy.index(0, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 1LL);
+
+    proxy.setFilters(QStringLiteral("dead beef"), QStringLiteral("all"));
+    QCOMPARE(proxy.rowCount(), 1);
+    QCOMPARE(proxy.index(0, 0).data(DataTableModel::RecordIndexRole).toLongLong(), 1LL);
+
+    proxy.setFilters(QStringLiteral("cafe"), QStringLiteral("all"));
+    QCOMPARE(proxy.rowCount(), 0);
 }
 
 QTEST_GUILESS_MAIN(DataTableModelTest)

@@ -3295,6 +3295,230 @@ Installation log: %2</translation>
         <source>有新数据，回到最新</source>
         <translation>New data · Jump to latest</translation>
     </message>
+    <message>
+        <source>显示 %1/%2 条 · Δt %3 ms</source>
+        <translation>Showing %1/%2 · Δt %3 ms</translation>
+    </message>
+    <message>
+        <source>已暂停 · 显示 %1/%2 条</source>
+        <translation>Paused · Showing %1/%2</translation>
+    </message>
+    <message>
+        <source>已暂停 · 显示 %1/%2 条 · Δt %3 ms</source>
+        <translation>Paused · Showing %1/%2 · Δt %3 ms</translation>
+    </message>
+    <message>
+        <source>以选中的步骤为模板新建</source>
+        <translation>Create a new step from the selected one</translation>
+    </message>
+    <message>
+        <source>%1（已离线）</source>
+        <translation>%1 (Offline)</translation>
+    </message>
+    <message>
+        <source>端口离线</source>
+        <translation>Port Offline</translation>
+    </message>
+    <message>
+        <source>上次连接的端口 %1 当前未接入，已避免误连其他串口</source>
+        <translation>Previously used port %1 is offline; skipped connecting to another port</translation>
+    </message>
+    <message>
+        <source>仅对主发送区手动与定时发送生效；常用包、宏、自动应答与脚本按原内容发送</source>
+        <translation>Applies only to manual and timed sends; packets, macros, auto-replies, and scripts send their own payload as-is</translation>
+    </message>
+    <message>
+        <source>等待完整协议帧…</source>
+        <translation>Waiting for complete protocol frame...</translation>
+    </message>
+    <message>
+        <source>%1 · 累计 %2 帧</source>
+        <translation>%1 · %2 frames</translation>
+    </message>
+    <message>
+        <source>%1 · 累计 %2 帧（错误 %3）</source>
+        <translation>%1 · %2 frames (%3 errors)</translation>
+    </message>
+    <message>
+        <source>⏸ 已暂停 · 继续显示</source>
+        <translation>⏸ Paused · Resume</translation>
+    </message>
+    <message>
+        <source>⏸ 已暂停（+%1）· 继续显示</source>
+        <translation>⏸ Paused (+%1) · Resume</translation>
+    </message>
+    <message>
+        <source>VOFA+ JustFloat 浮点帧</source>
+        <translation>VOFA+ JustFloat</translation>
+    </message>
+    <message>
+        <source>VOFA+ JustFloat 浮点帧：小端 float32 通道数组，以 00 00 80 7F 作为帧尾。</source>
+        <translation>VOFA+ JustFloat: little-endian float32 channel array terminated by 00 00 80 7F.</translation>
+    </message>
+    <message>
+        <source>按行拼接分片（等待换行符）</source>
+        <translation>Line-buffered chunks (wait for newline)</translation>
+    </message>
+    <message>
+        <source>二进制帧</source>
+        <translation>Binary Frame</translation>
+    </message>
+    <message>
+        <source>文本帧</source>
+        <translation>Text Frame</translation>
+    </message>
+    <message>
+        <source>起始前缀</source>
+        <translation>Start Prefix</translation>
+    </message>
+    <message>
+        <source>分隔符</source>
+        <translation>Delimiter</translation>
+    </message>
+    <message>
+        <source>结束符</source>
+        <translation>Terminator</translation>
+    </message>
+    <message>
+        <source>地址列</source>
+        <translation>Address Column</translation>
+    </message>
+    <message>
+        <source>-1 表示无地址列</source>
+        <translation>-1 for no address column</translation>
+    </message>
+    <message>
+        <source>末尾校验</source>
+        <translation>Checksum</translation>
+    </message>
+    <message>
+        <source>NMEA *XX 异或</source>
+        <translation>NMEA *XX XOR</translation>
+    </message>
+    <message>
+        <source>列号</source>
+        <translation>Column</translation>
+    </message>
+    <message>
+        <source>列 %1</source>
+        <translation>Col %1</translation>
+    </message>
+    <message>
+        <source>列不足</source>
+        <translation>Too few columns</translation>
+    </message>
+    <message>
+        <source>前缀</source>
+        <translation>Prefix</translation>
+    </message>
+    <message>
+        <source>固定前缀</source>
+        <translation>Fixed Prefix</translation>
+    </message>
+    <message>
+        <source>原文</source>
+        <translation>Raw Text</translation>
+    </message>
+    <message>
+        <source>文本字段</source>
+        <translation>Text Fields</translation>
+    </message>
+    <message>
+        <source>文本帧分隔符不能为空</source>
+        <translation>Text frame delimiter cannot be empty</translation>
+    </message>
+    <message>
+        <source>文本帧模板</source>
+        <translation>Text Frame Template</translation>
+    </message>
+    <message>
+        <source>校验字段格式无效</source>
+        <translation>Invalid checksum field format</translation>
+    </message>
+    <message>
+        <source>样例列数或数值不完整，请检查列号设置。</source>
+        <translation>Sample columns or values are incomplete; check column index settings.</translation>
+    </message>
+    <message>
+        <source>样例帧文本</source>
+        <translation>Sample Frame Text</translation>
+    </message>
+    <message>
+        <source>样例解析通过 · %1 列 · %2 个数据字段</source>
+        <translation>Sample parsed · %1 cols · %2 data fields</translation>
+    </message>
+    <message>
+        <source>自动样例随配置更新；粘贴文本帧后保留，清空可恢复自动生成</source>
+        <translation>Sample updates with config; pasted text is preserved, clear to auto-generate</translation>
+    </message>
+    <message>
+        <source>设备地址列索引无效</source>
+        <translation>Invalid device address column index</translation>
+    </message>
+    <message>
+        <source>请输入文本帧样例或清空以自动生成</source>
+        <translation>Enter a sample text frame or clear to auto-generate</translation>
+    </message>
+    <message>
+        <source>%1 · TEXT %2 · LEN %3 · PAYLOAD %4 B · %5</source>
+        <translation>%1 · TEXT %2 · LEN %3 · PAYLOAD %4 B · %5</translation>
+    </message>
+    <message>
+        <source>ANSI 彩色</source>
+        <translation>ANSI Color</translation>
+    </message>
+    <message>
+        <source>仅去转义</source>
+        <translation>Strip Escapes</translation>
+    </message>
+    <message>
+        <source>显示控制符</source>
+        <translation>Visible Controls</translation>
+    </message>
+    <message>
+        <source>终端转义</source>
+        <translation>ANSI</translation>
+    </message>
+    <message>
+        <source>重命名会话…</source>
+        <translation>Rename Session...</translation>
+    </message>
+    <message>
+        <source>重命名会话</source>
+        <translation>Rename Session</translation>
+    </message>
+    <message>
+        <source>输入会话别名（留空恢复默认名称）</source>
+        <translation>Enter session alias (leave blank for default)</translation>
+    </message>
+    <message>
+        <source>复制会话</source>
+        <translation>Duplicate Session</translation>
+    </message>
+    <message>
+        <source>新建空白会话</source>
+        <translation>New Blank Session</translation>
+    </message>
+    <message>
+        <source>关闭其他会话</source>
+        <translation>Close Other Sessions</translation>
+    </message>
+    <message>
+        <source>关闭会话</source>
+        <translation>Close Session</translation>
+    </message>
+    <message>
+        <source>确认关闭会话</source>
+        <translation>Confirm Close Session</translation>
+    </message>
+    <message>
+        <source>该会话正在连接或传输数据，确定断开并关闭吗？</source>
+        <translation>This session is connected or actively transferring data. Disconnect and close it?</translation>
+    </message>
+    <message>
+        <source>文件发送进行中，请等待完成或先取消文件发送</source>
+        <translation>File transfer is in progress; wait for completion or cancel it first</translation>
+    </message>
 </context>
 <context>
     <name>FluentQt::RealtimePlotWidget</name>

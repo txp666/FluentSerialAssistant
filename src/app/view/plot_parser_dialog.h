@@ -8,9 +8,10 @@
 class QWidget;
 
 namespace FluentQt {
+class CaptionLabel;
+class CheckBox;
 class ComboBox;
 class LineEdit;
-class CaptionLabel;
 class PlainTextEdit;
 class PrimaryPushButton;
 class PushButton;
@@ -56,6 +57,7 @@ class PlotParserDialog : public QDialog
     QList<AppProtocol::ProtocolTemplate> m_protocolTemplates;
     FluentQt::ComboBox *m_protocolCombo = nullptr;
     FluentQt::LineEdit *m_fieldsEdit = nullptr;
+    FluentQt::CheckBox *m_lineBufferedCheck = nullptr;
     FluentQt::ComboBox *m_binarySourceCombo = nullptr;
     FluentQt::ComboBox *m_templateCombo = nullptr;
     FluentQt::ComboBox *m_sampleModeCombo = nullptr;

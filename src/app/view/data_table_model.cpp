@@ -1,6 +1,7 @@
 #include "app/view/data_table_model.h"
 
 #include "app/core/app_i18n.h"
+#include "app/core/hex_utils.h"
 
 #include <algorithm>
 
@@ -15,11 +16,38 @@ QString directionKey(const QString &direction)
     return QStringLiteral("rx");
 }
 
+QString compactHexQuery(const QString &filterText)
+{
+    QString stripped = filterText;
+    if (stripped.startsWith(QStringLiteral("0x"))) {
+        stripped.remove(0, 2);
+    }
+    QString compact;
+    compact.reserve(stripped.size());
+    for (const QChar ch : stripped) {
+        if (ch.isSpace() || ch == QLatin1Char(':') || ch == QLatin1Char('-')) {
+            continue;
+        }
+        const ushort code = ch.unicode();
+        const bool isHex = (code >= '0' && code <= '9') || (code >= 'a' && code <= 'f');
+        if (!isHex) {
+            return {};
+        }
+        compact.append(ch);
+    }
+    return compact.size() >= 2 ? compact : QString();
+}
+
 } // namespace
 
 DataTableModel::Row::Row(const DataTableRecord &value)
     : record(value), timestampMSecs(value.timestamp.toMSecsSinceEpoch()), directionKey(::directionKey(value.direction))
 {
+}
+
+int DataTableModel::Row::byteLength() const
+{
+    return (record.length > 0 || record.bytes.isEmpty()) ? record.length : static_cast<int>(record.bytes.size());
 }
 
 void DataTableModel::Row::cacheDisplay() const
@@ -38,7 +66,33 @@ void DataTableModel::Row::cacheDisplay() const
     displayCached = true;
 }
 
-QString DataTableModel::Row::displayText(int column) const
+const QString &DataTableModel::Row::hexDisplay() const
+{
+    if (!hexCached) {
+        hexText = !record.hex.isEmpty() ? record.hex : bytesToHex(record.bytes);
+        hexCached = true;
+    }
+    return hexText;
+}
+
+const QString &DataTableModel::Row::checksumDisplay(const QString &algorithmKey, AppChecksum::ByteOrder byteOrder) const
+{
+    if (!checksumCached) {
+        if (!record.checksum.isEmpty()) {
+            checksumText = record.checksum;
+        } else {
+            const AppChecksum::ChecksumResult res = AppChecksum::calculate(record.bytes, algorithmKey, byteOrder);
+            checksumText = res.ok ? QStringLiteral("%1: %2").arg(AppChecksum::labelForAlgorithm(algorithmKey),
+                                                                 bytesToHex(res.bytes))
+                                  : res.errorMessage;
+        }
+        checksumCached = true;
+    }
+    return checksumText;
+}
+
+QString DataTableModel::Row::displayText(int column, const QString &algorithmKey,
+                                         AppChecksum::ByteOrder byteOrder) const
 {
     switch (column) {
     case TimeColumn:
@@ -50,14 +104,14 @@ QString DataTableModel::Row::displayText(int column) const
         cacheDisplay();
         return sourceText;
     case LengthColumn:
-        return QString::number(record.length);
+        return QString::number(byteLength());
     case HexColumn:
-        return record.hex;
+        return hexDisplay();
     case TextColumn:
         cacheDisplay();
         return escapedText;
     case ChecksumColumn:
-        return record.checksum;
+        return checksumDisplay(algorithmKey, byteOrder);
     default:
         return {};
     }
@@ -83,7 +137,7 @@ QVariant DataTableModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case Qt::DisplayRole:
     case Qt::AccessibleTextRole:
-        return row.displayText(index.column());
+        return row.displayText(index.column(), m_checksumAlgorithmKey, m_checksumByteOrder);
     case Qt::TextAlignmentRole:
         if (index.column() == LengthColumn) {
             return static_cast<int>(Qt::AlignRight | Qt::AlignVCenter);
@@ -94,9 +148,9 @@ QVariant DataTableModel::data(const QModelIndex &index, int role) const
             return row.timestampMSecs;
         }
         if (index.column() == LengthColumn) {
-            return row.record.length;
+            return row.byteLength();
         }
-        return row.displayText(index.column());
+        return row.displayText(index.column(), m_checksumAlgorithmKey, m_checksumByteOrder);
     case RecordIndexRole:
         return row.record.recordIndex;
     case DirectionKeyRole:
@@ -104,11 +158,18 @@ QVariant DataTableModel::data(const QModelIndex &index, int role) const
     case SearchRole:
         if (!row.searchCached) {
             row.cacheDisplay();
-            row.searchText =
-                QStringLiteral("%1 %2 %3 %4 %5 %6 %7")
-                    .arg(row.timeText, row.record.direction, row.sourceText, QString::number(row.record.length),
-                         row.record.hex, row.escapedText, row.record.checksum)
-                    .toLower();
+            const QString &hex = row.hexDisplay();
+            const QString &checksum = row.checksumDisplay(m_checksumAlgorithmKey, m_checksumByteOrder);
+            QString combined = QStringLiteral("%1 %2 %3 %4 %5 %6 %7")
+                                   .arg(row.timeText, row.record.direction, row.sourceText,
+                                        QString::number(row.byteLength()), hex, row.escapedText, checksum);
+            if (hex.contains(QLatin1Char(' '))) {
+                QString compactHex = hex;
+                compactHex.remove(QLatin1Char(' '));
+                combined.append(QLatin1Char(' '));
+                combined.append(compactHex);
+            }
+            row.searchText = combined.toLower();
             row.searchCached = true;
         }
         return row.searchText;
@@ -188,6 +249,29 @@ int DataTableModel::rowForRecordIndex(qint64 recordIndex) const
                : -1;
 }
 
+void DataTableModel::setChecksumConfig(const QString &algorithmKey, AppChecksum::ByteOrder byteOrder)
+{
+    if (m_checksumAlgorithmKey == algorithmKey && m_checksumByteOrder == byteOrder) {
+        return;
+    }
+    m_checksumAlgorithmKey = algorithmKey;
+    m_checksumByteOrder = byteOrder;
+    for (Row &row : m_rows) {
+        if (row.record.checksum.isEmpty()) {
+            row.checksumCached = false;
+            row.searchCached = false;
+        }
+    }
+    if (!m_rows.empty()) {
+        emit dataChanged(index(0, ChecksumColumn), index(rowCount() - 1, ChecksumColumn),
+                         {Qt::DisplayRole, Qt::AccessibleTextRole, SortRole, SearchRole});
+    }
+}
+
+QString DataTableModel::checksumAlgorithmKey() const { return m_checksumAlgorithmKey; }
+
+AppChecksum::ByteOrder DataTableModel::checksumByteOrder() const { return m_checksumByteOrder; }
+
 DataTableFilterModel::DataTableFilterModel(QObject *parent) : QSortFilterProxyModel(parent)
 {
     setSortRole(DataTableModel::SortRole);
@@ -207,6 +291,7 @@ void DataTableFilterModel::setFilters(const QString &text, const QString &direct
     beginFilterChange();
 #endif
     m_filterText = filterText;
+    m_compactHexFilter = compactHexQuery(m_filterText);
     m_direction = directionFilter;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     endFilterChange(Direction::Rows);
@@ -222,5 +307,9 @@ bool DataTableFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &so
         index.data(DataTableModel::DirectionKeyRole).toString() != m_direction) {
         return false;
     }
-    return m_filterText.isEmpty() || index.data(DataTableModel::SearchRole).toString().contains(m_filterText);
+    if (m_filterText.isEmpty()) {
+        return true;
+    }
+    const QString haystack = index.data(DataTableModel::SearchRole).toString();
+    return haystack.contains(m_filterText) || (!m_compactHexFilter.isEmpty() && haystack.contains(m_compactHexFilter));
 }

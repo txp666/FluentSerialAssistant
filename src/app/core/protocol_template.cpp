@@ -5,6 +5,7 @@
 
 #include <QtCore/QJsonValue>
 #include <QtCore/QSet>
+#include <QtCore/QStringList>
 #include <QtCore/QtGlobal>
 
 #include <cmath>
@@ -44,9 +45,163 @@ QString checksumStatusText(const AppProtocol::ParseResult &result)
     return result.checksumValid ? AppI18n::text("校验正确") : AppI18n::text("校验错误");
 }
 
+QString unescapeControlTokens(const QString &raw)
+{
+    QString out;
+    out.reserve(raw.size());
+    for (qsizetype i = 0; i < raw.size(); ++i) {
+        if (raw.at(i) == QLatin1Char('\\') && i + 1 < raw.size()) {
+            const QChar next = raw.at(i + 1);
+            if (next == QLatin1Char('n')) {
+                out.append(QLatin1Char('\n'));
+                ++i;
+                continue;
+            }
+            if (next == QLatin1Char('r')) {
+                out.append(QLatin1Char('\r'));
+                ++i;
+                continue;
+            }
+            if (next == QLatin1Char('t')) {
+                out.append(QLatin1Char('\t'));
+                ++i;
+                continue;
+            }
+        }
+        out.append(raw.at(i));
+    }
+    return out;
+}
+
+bool isAsciiHexDigit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+QString normalizedTextChecksumMode(const QString &mode)
+{
+    const QString normalized = mode.trimmed().toLower();
+    if (normalized.isEmpty()) {
+        return AppProtocol::checksumNoneKey();
+    }
+    return normalized;
+}
+
+bool isSupportedTextChecksumMode(const QString &mode)
+{
+    const QString normalized = normalizedTextChecksumMode(mode);
+    return normalized == AppProtocol::checksumNoneKey() || normalized == QStringLiteral("nmea-xor");
+}
+
+AppProtocol::ParseResult parseTextFrame(const QByteArray &frame, const AppProtocol::ProtocolTemplate &protocolTemplate)
+{
+    AppProtocol::ParseResult result;
+    if (frame.isEmpty()) {
+        result.errorMessage = AppI18n::text("帧为空");
+        return result;
+    }
+    const QString checksumMode = normalizedTextChecksumMode(protocolTemplate.textChecksumMode);
+    if (!isSupportedTextChecksumMode(checksumMode)) {
+        result.errorMessage = AppI18n::text("不支持的校验算法");
+        return result;
+    }
+
+    const QString terminator = unescapeControlTokens(protocolTemplate.textTerminator);
+    QByteArray body;
+    int frameLength = 0;
+    if (terminator == QStringLiteral("\n")) {
+        const qsizetype nlPos = frame.indexOf('\n');
+        if (nlPos < 0) {
+            result.errorMessage = AppI18n::text("帧尾不匹配");
+            return result;
+        }
+        frameLength = int(nlPos + 1);
+        body = (nlPos > 0 && frame.at(nlPos - 1) == '\r') ? frame.left(nlPos - 1) : frame.left(nlPos);
+    } else if (!terminator.isEmpty()) {
+        const QByteArray termBytes = terminator.toUtf8();
+        const qsizetype termPos = frame.indexOf(termBytes);
+        if (termPos < 0) {
+            result.errorMessage = AppI18n::text("帧尾不匹配");
+            return result;
+        }
+        frameLength = int(termPos + termBytes.size());
+        body = frame.left(termPos);
+    } else {
+        frameLength = int(frame.size());
+        body = frame;
+    }
+
+    if (frameLength <= 0 || frameLength > MaxProtocolFrameBytes) {
+        result.errorMessage = AppI18n::text("解析出的帧长度无效");
+        return result;
+    }
+    result.frameLength = frameLength;
+
+    const QByteArray prefixBytes = protocolTemplate.textPrefix.toUtf8();
+    if (!prefixBytes.isEmpty() && !body.startsWith(prefixBytes)) {
+        result.errorMessage = AppI18n::text("帧头不匹配");
+        return result;
+    }
+
+    if (checksumMode == QStringLiteral("nmea-xor")) {
+        const qsizetype starPos = body.lastIndexOf('*');
+        if (starPos < prefixBytes.size() || starPos + 3 != body.size()) {
+            result.errorMessage = AppI18n::text("校验字段超出帧范围");
+            return result;
+        }
+        const QByteArray hexPart = body.mid(starPos + 1, 2);
+        if (!isAsciiHexDigit(hexPart.at(0)) || !isAsciiHexDigit(hexPart.at(1))) {
+            result.errorMessage = AppI18n::text("校验字段格式无效");
+            return result;
+        }
+        bool hexOk = false;
+        const quint8 expected = static_cast<quint8>(hexPart.toUInt(&hexOk, 16));
+        if (!hexOk) {
+            result.errorMessage = AppI18n::text("校验字段格式无效");
+            return result;
+        }
+        const qsizetype xorStart = protocolTemplate.textPrefix.startsWith(QLatin1Char('$')) ? 1 : 0;
+        quint8 computed = 0;
+        for (qsizetype i = xorStart; i < starPos; ++i) {
+            computed ^= static_cast<quint8>(body.at(i));
+        }
+        result.checksum = hexPart;
+        result.checksumChecked = true;
+        result.checksumValid = (computed == expected);
+        result.payload = body.mid(prefixBytes.size(), starPos - prefixBytes.size());
+    } else {
+        result.payload = body.mid(prefixBytes.size());
+    }
+
+    const QString prefixText =
+        protocolTemplate.textPrefix.isEmpty() ? QStringLiteral("-") : protocolTemplate.textPrefix;
+    result.summary = AppI18n::text("%1 · TEXT %2 · LEN %3 · PAYLOAD %4 B · %5")
+                         .arg(protocolTemplate.name, prefixText)
+                         .arg(result.frameLength)
+                         .arg(result.payload.size())
+                         .arg(checksumStatusText(result));
+    if (frame.size() > frameLength) {
+        result.summary += AppI18n::text(" · 余 %1 B").arg(frame.size() - frameLength);
+    }
+    result.ok = true;
+    return result;
+}
+
 } // namespace
 
 namespace AppProtocol {
+
+bool operator==(const TextField &left, const TextField &right)
+{
+    return left.name == right.name && left.column == right.column && left.scale == right.scale && left.add == right.add;
+}
+
+QString frameFormatKey(FrameFormat format)
+{
+    return format == FrameFormat::Text ? QStringLiteral("text") : QStringLiteral("binary");
+}
+
+FrameFormat frameFormatFromKey(const QString &key)
+{
+    return key.trimmed().toLower() == QStringLiteral("text") ? FrameFormat::Text : FrameFormat::Binary;
+}
 
 QString lengthModeKey(LengthMode mode)
 {
@@ -67,11 +222,17 @@ QString checksumNoneKey() { return QStringLiteral("none"); }
 
 bool hasChecksum(const ProtocolTemplate &protocolTemplate)
 {
+    if (protocolTemplate.format == FrameFormat::Text) {
+        return normalizedTextChecksumMode(protocolTemplate.textChecksumMode) == QStringLiteral("nmea-xor");
+    }
     return protocolTemplate.checksumAlgorithm.trimmed().toLower() != checksumNoneKey();
 }
 
 int checksumSize(const ProtocolTemplate &protocolTemplate)
 {
+    if (protocolTemplate.format == FrameFormat::Text) {
+        return hasChecksum(protocolTemplate) ? 2 : 0;
+    }
     return hasChecksum(protocolTemplate) ? AppChecksum::widthForAlgorithm(protocolTemplate.checksumAlgorithm) : 0;
 }
 
@@ -93,23 +254,46 @@ ProtocolTemplate defaultTemplate()
     return item;
 }
 
+ProtocolTemplate defaultTextTemplate()
+{
+    ProtocolTemplate item;
+    item.name = AppI18n::text("文本帧模板");
+    item.format = FrameFormat::Text;
+    item.textPrefix = QStringLiteral("$MOTOR,");
+    item.textDelimiter = QStringLiteral(",");
+    item.textTerminator = QStringLiteral("\n");
+    item.textAddressColumn = 0;
+    item.textChecksumMode = QStringLiteral("nmea-xor");
+    item.textFields = {
+        {QStringLiteral("Speed"), 1, 1.0, 0.0},
+        {QStringLiteral("Current"), 2, 1.0, 0.0},
+        {QStringLiteral("Temp"), 3, 1.0, 0.0},
+    };
+    return item;
+}
+
 QList<ProtocolTemplate> defaultTemplates() { return {defaultTemplate()}; }
 
 bool operator==(const ProtocolTemplate &left, const ProtocolTemplate &right)
 {
-    return left.name == right.name && left.header == right.header && left.lengthOffset == right.lengthOffset &&
-           left.lengthSize == right.lengthSize && left.lengthMode == right.lengthMode &&
-           left.lengthByteOrder == right.lengthByteOrder && left.commandOffset == right.commandOffset &&
-           left.commandSize == right.commandSize && left.payloadOffset == right.payloadOffset &&
-           left.payloadLength == right.payloadLength && left.checksumAlgorithm == right.checksumAlgorithm &&
-           left.checksumByteOrder == right.checksumByteOrder && left.checksumStart == right.checksumStart &&
-           left.trailer == right.trailer && left.payloadFields == right.payloadFields &&
-           left.addressOffset == right.addressOffset && left.addressSize == right.addressSize;
+    return left.name == right.name && left.format == right.format && left.header == right.header &&
+           left.lengthOffset == right.lengthOffset && left.lengthSize == right.lengthSize &&
+           left.lengthMode == right.lengthMode && left.lengthByteOrder == right.lengthByteOrder &&
+           left.commandOffset == right.commandOffset && left.commandSize == right.commandSize &&
+           left.payloadOffset == right.payloadOffset && left.payloadLength == right.payloadLength &&
+           left.checksumAlgorithm == right.checksumAlgorithm && left.checksumByteOrder == right.checksumByteOrder &&
+           left.checksumStart == right.checksumStart && left.trailer == right.trailer &&
+           left.payloadFields == right.payloadFields && left.addressOffset == right.addressOffset &&
+           left.addressSize == right.addressSize && left.textPrefix == right.textPrefix &&
+           left.textDelimiter == right.textDelimiter && left.textTerminator == right.textTerminator &&
+           left.textAddressColumn == right.textAddressColumn && left.textChecksumMode == right.textChecksumMode &&
+           left.textFields == right.textFields;
 }
 
 ProtocolTemplate fromJson(const QJsonObject &object)
 {
     ProtocolTemplate item = defaultTemplate();
+    item.format = frameFormatFromKey(object.value(QStringLiteral("format")).toString(QStringLiteral("binary")));
     item.name = object.value(QStringLiteral("name")).toString(item.name).trimmed();
     item.header =
         QByteArray::fromHex(object.value(QStringLiteral("header")).toString(bytesToHex(item.header)).toLatin1());
@@ -144,8 +328,36 @@ ProtocolTemplate fromJson(const QJsonObject &object)
                                       &fields, &fieldsError)) {
         item.payloadFields = fields.binaryFields.mid(0, AppPlot::MaximumChannels);
     }
+    if (item.format == FrameFormat::Text) {
+        item.textPrefix = object.value(QStringLiteral("textPrefix")).toString();
+        item.textDelimiter = object.value(QStringLiteral("textDelimiter")).toString(QStringLiteral(","));
+        item.textTerminator = object.value(QStringLiteral("textTerminator")).toString(QStringLiteral("\n"));
+        item.textAddressColumn = qBound(-1, object.value(QStringLiteral("textAddressColumn")).toInt(-1), 1024);
+        const QString mode =
+            normalizedTextChecksumMode(object.value(QStringLiteral("textChecksumMode")).toString(checksumNoneKey()));
+        item.textChecksumMode = isSupportedTextChecksumMode(mode) ? mode : checksumNoneKey();
+        const QJsonArray textFieldsArray = object.value(QStringLiteral("textFields")).toArray();
+        item.textFields.clear();
+        for (const QJsonValue &entry : textFieldsArray) {
+            if (!entry.isObject() || item.textFields.size() >= AppPlot::MaximumChannels) {
+                continue;
+            }
+            const QJsonObject fieldObj = entry.toObject();
+            TextField field;
+            field.name = fieldObj.value(QStringLiteral("name")).toString().simplified();
+            if (field.name.isEmpty()) {
+                continue;
+            }
+            field.column = qBound(0, fieldObj.value(QStringLiteral("column")).toInt(0), 1024);
+            const double scale = fieldObj.value(QStringLiteral("scale")).toDouble(1.0);
+            const double add = fieldObj.value(QStringLiteral("add")).toDouble(0.0);
+            field.scale = std::isfinite(scale) ? scale : 1.0;
+            field.add = std::isfinite(add) ? add : 0.0;
+            item.textFields.append(field);
+        }
+    }
     if (item.name.isEmpty()) {
-        item.name = defaultTemplate().name;
+        item.name = item.format == FrameFormat::Text ? defaultTextTemplate().name : defaultTemplate().name;
     }
     return item;
 }
@@ -172,6 +384,24 @@ QJsonObject toJson(const ProtocolTemplate &protocolTemplate)
         AppPlot::parserConfigToJson(payloadParserConfig(protocolTemplate)).value(QStringLiteral("binaryFields")));
     object.insert(QStringLiteral("addressOffset"), protocolTemplate.addressOffset);
     object.insert(QStringLiteral("addressSize"), protocolTemplate.addressSize);
+    if (protocolTemplate.format == FrameFormat::Text) {
+        object.insert(QStringLiteral("format"), frameFormatKey(protocolTemplate.format));
+        object.insert(QStringLiteral("textPrefix"), protocolTemplate.textPrefix);
+        object.insert(QStringLiteral("textDelimiter"), protocolTemplate.textDelimiter);
+        object.insert(QStringLiteral("textTerminator"), protocolTemplate.textTerminator);
+        object.insert(QStringLiteral("textAddressColumn"), protocolTemplate.textAddressColumn);
+        object.insert(QStringLiteral("textChecksumMode"), protocolTemplate.textChecksumMode);
+        QJsonArray textFieldsArray;
+        for (const TextField &field : protocolTemplate.textFields) {
+            QJsonObject fieldObj;
+            fieldObj.insert(QStringLiteral("name"), field.name);
+            fieldObj.insert(QStringLiteral("column"), field.column);
+            fieldObj.insert(QStringLiteral("scale"), field.scale);
+            fieldObj.insert(QStringLiteral("add"), field.add);
+            textFieldsArray.append(fieldObj);
+        }
+        object.insert(QStringLiteral("textFields"), textFieldsArray);
+    }
     return object;
 }
 
@@ -195,6 +425,33 @@ qint64 requiredPayloadBytes(const ProtocolTemplate &protocolTemplate)
 
 QString payloadConfigurationError(const ProtocolTemplate &protocolTemplate)
 {
+    if (protocolTemplate.format == FrameFormat::Text) {
+        if (protocolTemplate.textFields.size() > AppPlot::MaximumChannels) {
+            return AppI18n::text("最多定义 %1 个载荷字段").arg(AppPlot::MaximumChannels);
+        }
+        if (unescapeControlTokens(protocolTemplate.textDelimiter).isEmpty()) {
+            return AppI18n::text("文本帧分隔符不能为空");
+        }
+        if (protocolTemplate.textAddressColumn < -1 || protocolTemplate.textAddressColumn > 1024) {
+            return AppI18n::text("设备地址列索引无效");
+        }
+        if (!isSupportedTextChecksumMode(protocolTemplate.textChecksumMode)) {
+            return AppI18n::text("不支持的校验算法");
+        }
+        QSet<QString> names;
+        for (const auto &field : protocolTemplate.textFields) {
+            const QString name = field.name.simplified();
+            if (name.isEmpty() || names.contains(name)) {
+                return AppI18n::text("载荷字段名称不能为空或重复");
+            }
+            names.insert(name);
+            if (field.column < 0 || field.column > 1024 || !std::isfinite(field.scale) || !std::isfinite(field.add)) {
+                return AppI18n::text("载荷字段 %1 的范围或换算参数无效").arg(name);
+            }
+        }
+        return {};
+    }
+
     if (protocolTemplate.payloadFields.size() > AppPlot::MaximumChannels) {
         return AppI18n::text("最多定义 %1 个载荷字段").arg(AppPlot::MaximumChannels);
     }
@@ -269,6 +526,10 @@ FrameLayout frameLayout(const QByteArray &frame, const ProtocolTemplate &protoco
 
 ParseResult parseFrame(const QByteArray &frame, const ProtocolTemplate &protocolTemplate)
 {
+    if (protocolTemplate.format == FrameFormat::Text) {
+        return parseTextFrame(frame, protocolTemplate);
+    }
+
     ParseResult result;
     if (frame.isEmpty()) {
         result.errorMessage = AppI18n::text("帧为空");
@@ -365,8 +626,117 @@ ParseResult parseFrame(const QByteArray &frame, const ProtocolTemplate &protocol
     return result;
 }
 
+QString extractTextAddress(const QByteArray &frame, const ProtocolTemplate &protocolTemplate)
+{
+    if (protocolTemplate.format != FrameFormat::Text || protocolTemplate.textAddressColumn < 0) {
+        return {};
+    }
+    const ParseResult parsed = parseFrame(frame, protocolTemplate);
+    if (!parsed.ok) {
+        return {};
+    }
+    QString delimiter = unescapeControlTokens(protocolTemplate.textDelimiter);
+    if (delimiter.isEmpty()) {
+        delimiter = QStringLiteral(",");
+    }
+    const QStringList columns = QString::fromUtf8(parsed.payload).split(delimiter, Qt::KeepEmptyParts);
+    if (protocolTemplate.textAddressColumn >= columns.size()) {
+        return {};
+    }
+    return columns.at(protocolTemplate.textAddressColumn).trimmed();
+}
+
+AppPlot::PlotSample extractTextFieldSamples(const ProtocolTemplate &protocolTemplate, const QByteArray &payload)
+{
+    AppPlot::PlotSample samples;
+    if (protocolTemplate.format != FrameFormat::Text || protocolTemplate.textFields.isEmpty()) {
+        return samples;
+    }
+    QString delimiter = unescapeControlTokens(protocolTemplate.textDelimiter);
+    if (delimiter.isEmpty()) {
+        delimiter = QStringLiteral(",");
+    }
+    const QStringList columns = QString::fromUtf8(payload).split(delimiter, Qt::KeepEmptyParts);
+    samples.reserve(protocolTemplate.textFields.size());
+    for (const TextField &field : protocolTemplate.textFields) {
+        if (field.column < 0 || field.column >= columns.size()) {
+            continue;
+        }
+        bool ok = false;
+        const double raw = columns.at(field.column).trimmed().toDouble(&ok);
+        if (!ok || !std::isfinite(raw)) {
+            continue;
+        }
+        const double scaled = raw * field.scale + field.add;
+        if (!std::isfinite(scaled)) {
+            continue;
+        }
+        samples.append({field.name.simplified(), scaled});
+    }
+    return samples;
+}
+
 QList<DecodedFrame> takeFrames(QByteArray &buffer, const QByteArray &bytes, const ProtocolTemplate &item, bool stream)
 {
+    if (item.format == FrameFormat::Text) {
+        QList<DecodedFrame> frames;
+        const QString terminator = unescapeControlTokens(item.textTerminator);
+        const bool delimited = !terminator.isEmpty();
+        if (!stream || !delimited) {
+            buffer.clear();
+        }
+        buffer.append(bytes);
+        if (buffer.size() > MaxProtocolFrameBytes * 2) {
+            buffer = buffer.right(MaxProtocolFrameBytes);
+        }
+        const QByteArray prefixBytes = item.textPrefix.toUtf8();
+        const QByteArray termBytes = terminator.toUtf8();
+        while (!buffer.isEmpty()) {
+            if (!prefixBytes.isEmpty()) {
+                const qsizetype prefixPos = buffer.indexOf(prefixBytes);
+                if (prefixPos < 0) {
+                    buffer = buffer.right(qMax(0, int(prefixBytes.size()) - 1));
+                    break;
+                }
+                if (prefixPos > 0) {
+                    buffer.remove(0, prefixPos);
+                }
+            }
+            qsizetype termEnd = -1;
+            if (terminator == QStringLiteral("\n")) {
+                const qsizetype nlPos = buffer.indexOf('\n');
+                if (nlPos >= 0) {
+                    termEnd = nlPos + 1;
+                }
+            } else if (!termBytes.isEmpty()) {
+                const qsizetype termPos = buffer.indexOf(termBytes);
+                if (termPos >= 0) {
+                    termEnd = termPos + termBytes.size();
+                }
+            } else {
+                termEnd = buffer.size();
+            }
+            if (termEnd < 0) {
+                if (stream) {
+                    break;
+                }
+                buffer.clear();
+                break;
+            }
+            const ParseResult parsed = parseTextFrame(buffer.left(termEnd), item);
+            if (!parsed.ok || (parsed.checksumChecked && !parsed.checksumValid)) {
+                buffer.remove(0, 1);
+                continue;
+            }
+            frames.append({buffer.left(parsed.frameLength), parsed});
+            buffer.remove(0, parsed.frameLength);
+        }
+        if (!stream || !delimited) {
+            buffer.clear();
+        }
+        return frames;
+    }
+
     QList<DecodedFrame> frames;
     const bool delimited = item.lengthSize > 0 || item.payloadLength > 0;
     if (!stream || !delimited)
@@ -414,6 +784,40 @@ QList<DecodedFrame> takeFrames(QByteArray &buffer, const QByteArray &bytes, cons
 
 QByteArray exampleFrame(const ProtocolTemplate &protocolTemplate)
 {
+    if (protocolTemplate.format == FrameFormat::Text) {
+        if (!payloadConfigurationError(protocolTemplate).isEmpty()) {
+            return {};
+        }
+        int maxColumn = protocolTemplate.textAddressColumn;
+        for (const TextField &field : protocolTemplate.textFields) {
+            maxColumn = qMax(maxColumn, field.column);
+        }
+        if (maxColumn < 0) {
+            maxColumn = 2;
+        }
+        QStringList columns(maxColumn + 1, QStringLiteral("0"));
+        if (protocolTemplate.textAddressColumn >= 0) {
+            columns[protocolTemplate.textAddressColumn] = QStringLiteral("01");
+        }
+        for (int index = 0; index < protocolTemplate.textFields.size(); ++index) {
+            const TextField &field = protocolTemplate.textFields.at(index);
+            columns[field.column] = QString::number(10.0 * (index + 1) + 0.5 * index, 'f', 1);
+        }
+        const QString delimiter = unescapeControlTokens(protocolTemplate.textDelimiter);
+        QByteArray frame = protocolTemplate.textPrefix.toUtf8() + columns.join(delimiter).toUtf8();
+        if (normalizedTextChecksumMode(protocolTemplate.textChecksumMode) == QStringLiteral("nmea-xor")) {
+            const qsizetype xorStart = protocolTemplate.textPrefix.startsWith(QLatin1Char('$')) ? 1 : 0;
+            quint8 computed = 0;
+            for (qsizetype i = xorStart; i < frame.size(); ++i) {
+                computed ^= static_cast<quint8>(frame.at(i));
+            }
+            frame.append('*');
+            frame.append(QStringLiteral("%1").arg(computed, 2, 16, QLatin1Char('0')).toUpper().toLatin1());
+        }
+        frame.append(unescapeControlTokens(protocolTemplate.textTerminator).toUtf8());
+        return frame;
+    }
+
     const qint64 requestedPayloadSize = protocolTemplate.payloadLength > 0
                                             ? protocolTemplate.payloadLength
                                             : qMax<qint64>(4, requiredPayloadBytes(protocolTemplate));

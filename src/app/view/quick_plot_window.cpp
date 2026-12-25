@@ -6,6 +6,7 @@
 #include <FluentQtWidgets/FluentQtWidgets.h>
 
 #include "app/core/app_settings.h"
+#include "app/core/font_preferences.h"
 #include "app/core/hex_utils.h"
 #include "app/view/muted_text.h"
 #include <QtCore/QDir>
@@ -42,7 +43,7 @@ bool sameBinaryField(const AppPlot::BinaryField &left, const AppPlot::BinaryFiel
 bool sameParserConfig(const AppPlot::ParserConfig &left, const AppPlot::ParserConfig &right)
 {
     if (left.protocol != right.protocol || left.fields != right.fields || left.binarySource != right.binarySource ||
-        left.binaryFields.size() != right.binaryFields.size()) {
+        left.lineBuffered != right.lineBuffered || left.binaryFields.size() != right.binaryFields.size()) {
         return false;
     }
     for (int index = 0; index < left.binaryFields.size(); ++index) {
@@ -95,6 +96,7 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
 
     m_pauseButton = new PushButton(icon(FluentIcon::Pause), AppI18n::text("暂停"), this);
     m_pauseButton->setFixedHeight(32);
+    updatePauseButtonMetrics();
     m_channelToggleButton = new ToggleButton(icon(FluentIcon::View), AppI18n::text("通道数据"), this);
     m_channelToggleButton->setObjectName(QStringLiteral("quickPlotChannelToggle"));
     m_channelToggleButton->setFixedHeight(32);
@@ -172,8 +174,18 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
         }
     });
 
+    m_statusTimer = new QTimer(this);
+    m_statusTimer->setSingleShot(true);
+    m_statusTimer->setInterval(50);
+    connect(m_statusTimer, &QTimer::timeout, this, [this]() {
+        if (m_statusDirty) {
+            m_statusDirty = false;
+            updateStatus();
+        }
+    });
+
     setChannelPanelVisible(true);
-    updateStatus();
+    scheduleStatusUpdate(true);
 }
 
 QWidget *QuickPlotWindow::createChannelPanel()
@@ -400,16 +412,70 @@ void QuickPlotWindow::appendRecord(const QDateTime &timestamp, const QString &te
         return;
     }
 
+    if (m_parserConfig.protocol == AppPlot::Protocol::JustFloat) {
+        for (const QByteArray &rawFrame : AppPlot::takeJustFloatFrames(m_frameBuffer, frame, stream)) {
+            appendParsedValues(timestamp, {}, rawFrame);
+        }
+        return;
+    }
+
     if (requiresProtocolPayload()) {
         if (!m_hasProtocolTemplate) {
             return;
         }
         for (const auto &decoded : AppProtocol::takeFrames(m_frameBuffer, frame, m_protocolTemplate, stream)) {
-            appendParsedValues(timestamp, {}, decoded.bytes, decoded.parsed.payload);
+            if (m_protocolTemplate.format == AppProtocol::FrameFormat::Text) {
+                const QString address = AppProtocol::extractTextAddress(decoded.bytes, m_protocolTemplate);
+                AppPlot::PlotSample values =
+                    AppProtocol::extractTextFieldSamples(m_protocolTemplate, decoded.parsed.payload);
+                if (!m_parserConfig.fields.isEmpty()) {
+                    AppPlot::PlotSample filtered;
+                    for (const auto &value : values) {
+                        if (m_parserConfig.fields.contains(value.name, Qt::CaseInsensitive)) {
+                            filtered.append(value);
+                        }
+                    }
+                    values = filtered;
+                }
+                if (values.isEmpty()) {
+                    continue;
+                }
+                if (!address.isEmpty()) {
+                    for (auto &value : values) {
+                        value.name = address + QStringLiteral(" / ") + value.name;
+                    }
+                }
+                appendValues(timestamp, values);
+            } else {
+                appendParsedValues(timestamp, {}, decoded.bytes, decoded.parsed.payload);
+            }
         }
-    } else {
-        appendParsedValues(timestamp, text, frame);
+        return;
     }
+
+    if (m_parserConfig.protocol != AppPlot::Protocol::Binary && stream && m_parserConfig.lineBuffered) {
+        constexpr qsizetype MaximumLineBufferChars = 64 * 1024;
+        const QString chunk = frame.isEmpty() ? text : QString::fromUtf8(frame);
+        m_textLineBuffer.append(chunk);
+        if (m_textLineBuffer.size() > MaximumLineBufferChars) {
+            m_textLineBuffer = m_textLineBuffer.right(MaximumLineBufferChars);
+        }
+        qsizetype newlineIndex = m_textLineBuffer.indexOf(QLatin1Char('\n'));
+        while (newlineIndex >= 0) {
+            QString line = m_textLineBuffer.left(newlineIndex);
+            m_textLineBuffer.remove(0, newlineIndex + 1);
+            if (line.endsWith(QLatin1Char('\r'))) {
+                line.chop(1);
+            }
+            if (!line.isEmpty()) {
+                appendParsedValues(timestamp, line, {});
+            }
+            newlineIndex = m_textLineBuffer.indexOf(QLatin1Char('\n'));
+        }
+        return;
+    }
+
+    appendParsedValues(timestamp, text, frame);
 }
 
 void QuickPlotWindow::appendParsedValues(const QDateTime &timestamp, const QString &text, const QByteArray &frame,
@@ -457,7 +523,24 @@ void QuickPlotWindow::changeEvent(QEvent *event)
     QWidget::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
         setPlottingActive(isVisible() && !isMinimized());
+    } else if (event->type() == QEvent::LanguageChange || event->type() == QEvent::FontChange) {
+        updatePauseButtonMetrics();
     }
+}
+
+void QuickPlotWindow::updatePauseButtonMetrics()
+{
+    if (!m_pauseButton) {
+        return;
+    }
+    const QString originalText = m_pauseButton->text();
+    m_pauseButton->setMinimumWidth(0);
+    m_pauseButton->setText(AppI18n::text("暂停"));
+    const int pauseWidth = m_pauseButton->sizeHint().width();
+    m_pauseButton->setText(AppI18n::text("继续"));
+    const int resumeWidth = m_pauseButton->sizeHint().width();
+    m_pauseButton->setText(originalText);
+    m_pauseButton->setMinimumWidth(qMax(pauseWidth, resumeWidth));
 }
 
 void QuickPlotWindow::setPlottingActive(bool active)
@@ -468,8 +551,16 @@ void QuickPlotWindow::setPlottingActive(bool active)
     m_plottingActive = active;
     if (!active) {
         m_frameBuffer.clear();
+        m_textLineBuffer.clear();
         m_channelValueTimer->stop();
         updateChannelValues();
+        if (m_statusTimer) {
+            m_statusTimer->stop();
+        }
+        if (m_statusDirty) {
+            m_statusDirty = false;
+            updateStatus();
+        }
         m_plot->setUpdatesEnabled(false);
         m_plotRefreshRate = m_plot->refreshRate();
         // Setting a zero refresh rate cancels the widget's pending single-shot refresh.
@@ -483,7 +574,8 @@ void QuickPlotWindow::setPlottingActive(bool active)
 
 void QuickPlotWindow::appendValues(const QDateTime &timestamp, const AppPlot::PlotSample &values)
 {
-    const int sample = m_nextSample++;
+    const qint64 sample = m_nextSample++;
+    const double sampleX = static_cast<double>(sample);
     PlotRow row;
     row.timestamp = timestamp;
     row.sample = sample;
@@ -505,13 +597,13 @@ void QuickPlotWindow::appendValues(const QDateTime &timestamp, const AppPlot::Pl
         m_latestValues[channelIndex] = plotValue.value;
         auto transform = m_channelTransforms.find(m_channelNames.at(channelIndex));
         if (transform != m_channelTransforms.end() && std::isfinite(plotValue.value)) {
-            transform->samples.append(QPointF(sample, plotValue.value));
+            transform->samples.append(QPointF(sampleX, plotValue.value));
             const int capacity = m_plot->capacity();
             if (capacity > 0 && transform->samples.size() > capacity) {
                 transform->samples.remove(0, transform->samples.size() - capacity);
             }
         }
-        m_plot->appendPoint(channelIndex, sample, transformedValue(channelIndex, plotValue.value));
+        m_plot->appendPoint(channelIndex, sampleX, transformedValue(channelIndex, plotValue.value));
     }
 
     m_rows.append(row);
@@ -523,12 +615,14 @@ void QuickPlotWindow::appendValues(const QDateTime &timestamp, const AppPlot::Pl
     if (m_channelToggleButton->isChecked() && !m_channelValueTimer->isActive()) {
         m_channelValueTimer->start();
     }
-    updateStatus();
+    const bool channelsLimitedBecameTrue = m_channelsLimited && !m_lastStatusChannelsLimited;
+    scheduleStatusUpdate(channelsLimitedBecameTrue);
 }
 
 void QuickPlotWindow::clearData()
 {
     m_frameBuffer.clear();
+    m_textLineBuffer.clear();
     m_channelValueTimer->stop();
     m_channelTable->setRowCount(0);
     m_rows.clear();
@@ -546,10 +640,14 @@ void QuickPlotWindow::clearData()
         m_plot->resetView();
     }
     updateChannelSelection();
-    updateStatus();
+    scheduleStatusUpdate(true);
 }
 
-void QuickPlotWindow::resetStream() { m_frameBuffer.clear(); }
+void QuickPlotWindow::resetStream()
+{
+    m_frameBuffer.clear();
+    m_textLineBuffer.clear();
+}
 
 AppPlot::ParserConfig QuickPlotWindow::savedParserConfig()
 {
@@ -575,10 +673,13 @@ bool QuickPlotWindow::configureParser(const AppPlot::ParserConfig &config)
         return false;
     }
     AppPlot::ParserConfig normalized = config;
+    const bool hasTemplateFields = m_protocolTemplate.format == AppProtocol::FrameFormat::Text
+                                       ? !m_protocolTemplate.textFields.isEmpty()
+                                       : !m_protocolTemplate.payloadFields.isEmpty();
     m_followTemplateFields = config.protocol == AppPlot::Protocol::Binary &&
                              config.binarySource == AppPlot::BinarySource::Payload && m_hasProtocolTemplate &&
-                             (m_followTemplateFields || !m_protocolTemplate.payloadFields.isEmpty());
-    if (m_followTemplateFields)
+                             (m_followTemplateFields || hasTemplateFields);
+    if (m_followTemplateFields && m_protocolTemplate.format == AppProtocol::FrameFormat::Binary)
         normalized.binaryFields = m_protocolTemplate.payloadFields;
     for (QString &field : normalized.fields) {
         field = field.simplified();
@@ -596,6 +697,7 @@ bool QuickPlotWindow::configureParser(const AppPlot::ParserConfig &config)
         QStringLiteral("plot/parserConfig"),
         QString::fromUtf8(QJsonDocument(AppPlot::parserConfigToJson(m_parserConfig)).toJson(QJsonDocument::Compact)));
     clearData();
+    scheduleStatusUpdate(true);
     return true;
 }
 
@@ -620,23 +722,36 @@ void QuickPlotWindow::setProtocolTemplate(const AppProtocol::ProtocolTemplate &p
     if (m_hasProtocolTemplate && m_protocolTemplate == protocolTemplate) {
         return;
     }
-    m_followTemplateFields = !protocolTemplate.payloadFields.isEmpty() ||
-                             (m_followTemplateFields && m_protocolTemplate.name == protocolTemplate.name);
+    const bool hasTemplateFields = protocolTemplate.format == AppProtocol::FrameFormat::Text
+                                       ? !protocolTemplate.textFields.isEmpty()
+                                       : !protocolTemplate.payloadFields.isEmpty();
+    m_followTemplateFields =
+        hasTemplateFields || (m_followTemplateFields && m_protocolTemplate.name == protocolTemplate.name);
     m_protocolTemplate = protocolTemplate;
     m_hasProtocolTemplate = true;
     updateProtocolName();
     if (requiresProtocolPayload()) {
         if (m_followTemplateFields) {
-            m_parserConfig.binaryFields = m_protocolTemplate.payloadFields;
-            m_parserConfig.fields.removeIf([this](const QString &name) {
-                return std::none_of(
-                    m_protocolTemplate.payloadFields.cbegin(), m_protocolTemplate.payloadFields.cend(),
-                    [&name](const auto &field) { return field.name.compare(name, Qt::CaseInsensitive) == 0; });
-            });
+            if (m_protocolTemplate.format == AppProtocol::FrameFormat::Text) {
+                m_parserConfig.binaryFields.clear();
+                m_parserConfig.fields.removeIf([this](const QString &name) {
+                    return std::none_of(
+                        m_protocolTemplate.textFields.cbegin(), m_protocolTemplate.textFields.cend(),
+                        [&name](const auto &field) { return field.name.compare(name, Qt::CaseInsensitive) == 0; });
+                });
+            } else {
+                m_parserConfig.binaryFields = m_protocolTemplate.payloadFields;
+                m_parserConfig.fields.removeIf([this](const QString &name) {
+                    return std::none_of(
+                        m_protocolTemplate.payloadFields.cbegin(), m_protocolTemplate.payloadFields.cend(),
+                        [&name](const auto &field) { return field.name.compare(name, Qt::CaseInsensitive) == 0; });
+                });
+            }
         }
         m_channelTransforms.clear();
         clearData();
     }
+    scheduleStatusUpdate(true);
 }
 
 void QuickPlotWindow::updateProtocolName()
@@ -713,6 +828,9 @@ void QuickPlotWindow::ensureSeriesCount(int count)
             m_channelTable->setItem(row, 0, name);
             auto *value = new QTableWidgetItem(valueText(blankValue()));
             value->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            QFont numberFont = AppFontPreferences::inputMonospaceFont();
+            numberFont.setPixelSize(13);
+            value->setFont(numberFont);
             m_channelTable->setItem(row, 1, value);
         }
     }
@@ -721,8 +839,30 @@ void QuickPlotWindow::ensureSeriesCount(int count)
     }
 }
 
+void QuickPlotWindow::scheduleStatusUpdate(bool immediate)
+{
+    if (immediate) {
+        if (m_statusTimer) {
+            m_statusTimer->stop();
+        }
+        m_statusDirty = false;
+        updateStatus();
+        return;
+    }
+    if (!m_statusTimer || !m_statusTimer->isActive()) {
+        m_statusDirty = false;
+        updateStatus();
+        if (m_statusTimer) {
+            m_statusTimer->start();
+        }
+    } else {
+        m_statusDirty = true;
+    }
+}
+
 void QuickPlotWindow::updateStatus()
 {
+    m_lastStatusChannelsLimited = m_channelsLimited;
     const QString state = m_paused ? AppI18n::text("已暂停") : AppI18n::text("实时");
     QString status = AppI18n::text("%1 · %2 点 · %3 通道").arg(state).arg(m_rows.size()).arg(qMax(1, m_channelCount));
     if (!m_parserConfig.fields.isEmpty()) {
@@ -738,13 +878,14 @@ void QuickPlotWindow::setPaused(bool paused)
 {
     m_paused = paused;
     m_frameBuffer.clear();
+    m_textLineBuffer.clear();
     m_channelValueTimer->stop();
     updateChannelValues();
     if (m_pauseButton) {
         m_pauseButton->setIcon(FluentQt::icon(paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
         m_pauseButton->setText(paused ? AppI18n::text("继续") : AppI18n::text("暂停"));
     }
-    updateStatus();
+    scheduleStatusUpdate(true);
 }
 
 void QuickPlotWindow::showParserSettings()

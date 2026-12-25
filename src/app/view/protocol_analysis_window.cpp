@@ -81,6 +81,7 @@ ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent
     m_enabledCheck->setObjectName(QStringLiteral("protocolAnalysisEnabled"));
     m_pauseButton = new PushButton(icon(FluentIcon::Pause), AppI18n::text("暂停"), this);
     m_pauseButton->setObjectName(QStringLiteral("protocolAnalysisPause"));
+    updatePauseButtonMetrics();
     auto *clear = new PushButton(icon(FluentIcon::Broom), AppI18n::text("清空"), this);
     clear->setObjectName(QStringLiteral("protocolAnalysisClear"));
     auto *reset = new PushButton(icon(FluentIcon::FitPage), AppI18n::text("复位视图"), this);
@@ -246,6 +247,19 @@ void ProtocolAnalysisWindow::setProtocolTemplates(const QList<AppProtocol::Proto
     if (!changed && !added) {
         return;
     }
+
+    const auto activeTemplates = [this]() {
+        QList<AppProtocol::ProtocolTemplate> active;
+        for (const auto &item : m_templates) {
+            if (m_selectedTemplates.contains(item.name)) {
+                active.append(item);
+            }
+        }
+        return active;
+    };
+
+    const QList<AppProtocol::ProtocolTemplate> previousActive = activeTemplates();
+
     m_templates = templates;
     if (!selectedTemplate.isEmpty()) {
         m_selectedTemplates.insert(selectedTemplate);
@@ -266,7 +280,28 @@ void ProtocolAnalysisWindow::setProtocolTemplates(const QList<AppProtocol::Proto
     }
     m_templateTable->setFixedHeight(m_templateTable->verticalHeader()->defaultSectionSize() *
                                     qBound(1, int(m_templates.size()), 3));
-    resetChannels();
+
+    const QList<AppProtocol::ProtocolTemplate> currentActive = activeTemplates();
+
+    const auto findByName = [](const QList<AppProtocol::ProtocolTemplate> &list, const QString &name) {
+        return std::find_if(list.cbegin(), list.cend(),
+                            [&name](const AppProtocol::ProtocolTemplate &item) { return item.name == name; });
+    };
+    for (auto it = m_streamBuffers.begin(); it != m_streamBuffers.end();) {
+        const auto currentIt = findByName(currentActive, it.key());
+        const auto previousIt = findByName(previousActive, it.key());
+        if (currentIt == currentActive.cend() || previousIt == previousActive.cend() || !(*currentIt == *previousIt)) {
+            it = m_streamBuffers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (previousActive != currentActive || (m_channels.isEmpty() && !currentActive.isEmpty())) {
+        resetChannels();
+    } else {
+        updateStatus();
+    }
 }
 
 void ProtocolAnalysisWindow::setParsingEnabled(bool enabled)
@@ -310,20 +345,42 @@ void ProtocolAnalysisWindow::changeEvent(QEvent *event)
     QWidget::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
         updateActivity();
+    } else if (event->type() == QEvent::LanguageChange || event->type() == QEvent::FontChange) {
+        updatePauseButtonMetrics();
     }
+}
+
+void ProtocolAnalysisWindow::updatePauseButtonMetrics()
+{
+    if (!m_pauseButton) {
+        return;
+    }
+    const QString originalText = m_pauseButton->text();
+    m_pauseButton->setMinimumWidth(0);
+    m_pauseButton->setText(AppI18n::text("暂停"));
+    const int pauseWidth = m_pauseButton->sizeHint().width();
+    m_pauseButton->setText(AppI18n::text("继续"));
+    const int resumeWidth = m_pauseButton->sizeHint().width();
+    m_pauseButton->setText(originalText);
+    m_pauseButton->setMinimumWidth(qMax(pauseWidth, resumeWidth));
 }
 
 void ProtocolAnalysisWindow::resetChannels()
 {
     const auto isSelected = [this](const auto &item) { return m_selectedTemplates.contains(item.name); };
+    const auto hasAddress = [](const AppProtocol::ProtocolTemplate &item) {
+        return item.format == AppProtocol::FrameFormat::Text ? item.textAddressColumn >= 0 : item.addressSize > 0;
+    };
     const auto first = std::find_if(m_templates.cbegin(), m_templates.cend(), isSelected);
     const bool singleTemplate = first != m_templates.cend() && std::none_of(first + 1, m_templates.cend(), isSelected);
-    m_addressOnly = singleTemplate && first->addressSize > 0;
+    m_addressOnly = singleTemplate && hasAddress(*first);
     m_valueTable->horizontalHeaderItem(SourceColumn)->setText(AppI18n::text(m_addressOnly ? "地址" : "来源"));
     auto *header = m_valueTable->horizontalHeader();
     header->setSectionResizeMode(SourceColumn, m_addressOnly ? QHeaderView::Fixed : QHeaderView::Stretch);
-    if (m_addressOnly)
-        m_valueTable->setColumnWidth(SourceColumn, qMax(68, 36 + 21 * first->addressSize));
+    if (m_addressOnly) {
+        const int width = first->format == AppProtocol::FrameFormat::Text ? 92 : qMax(68, 36 + 21 * first->addressSize);
+        m_valueTable->setColumnWidth(SourceColumn, width);
+    }
 
     m_channels.clear();
     m_channelIndexes.clear();
@@ -334,9 +391,15 @@ void ProtocolAnalysisWindow::resetChannels()
     m_limited = false;
     clearData();
     for (const auto &item : m_templates) {
-        if (isSelected(item) && item.addressSize == 0) {
-            for (const auto &field : item.payloadFields) {
-                channelFor(item.name, {}, field.name);
+        if (isSelected(item) && !hasAddress(item)) {
+            if (item.format == AppProtocol::FrameFormat::Text) {
+                for (const auto &field : item.textFields) {
+                    channelFor(item.name, {}, field.name);
+                }
+            } else {
+                for (const auto &field : item.payloadFields) {
+                    channelFor(item.name, {}, field.name);
+                }
             }
         }
     }
@@ -468,13 +531,41 @@ void ProtocolAnalysisWindow::appendFrame(const QDateTime &timestamp, const QByte
                                          const AppProtocol::ProtocolTemplate &item,
                                          const AppProtocol::ParseResult &parsed)
 {
-    if (item.addressSize > 0 && item.addressOffset > frame.size() - item.addressSize) {
-        return;
+    QString address;
+    AppPlot::PlotSample values;
+    QStringList names;
+    if (item.format == AppProtocol::FrameFormat::Text) {
+        address = AppProtocol::extractTextAddress(frame, item);
+        if (item.textAddressColumn >= 0 && address.isEmpty()) {
+            return;
+        }
+        values = AppProtocol::extractTextFieldSamples(item, parsed.payload);
+        if (item.textFields.isEmpty()) {
+            for (const auto &value : values) {
+                names.append(value.name);
+            }
+        } else {
+            for (const auto &field : item.textFields) {
+                names.append(field.name);
+            }
+        }
+    } else {
+        if (item.addressSize > 0 && item.addressOffset > frame.size() - item.addressSize) {
+            return;
+        }
+        address = item.addressSize > 0 ? bytesToHex(frame.mid(item.addressOffset, item.addressSize)) : QString();
+        const auto samples = AppPlot::extractSamples(AppProtocol::payloadParserConfig(item), {}, frame, parsed.payload);
+        values = samples.isEmpty() ? AppPlot::PlotSample() : samples.first();
+        if (item.payloadFields.isEmpty()) {
+            for (const auto &value : values) {
+                names.append(value.name);
+            }
+        } else {
+            for (const auto &field : item.payloadFields) {
+                names.append(field.name);
+            }
+        }
     }
-    const QString address =
-        item.addressSize > 0 ? bytesToHex(frame.mid(item.addressOffset, item.addressSize)) : QString();
-    const auto samples = AppPlot::extractSamples(AppProtocol::payloadParserConfig(item), {}, frame, parsed.payload);
-    const AppPlot::PlotSample values = samples.isEmpty() ? AppPlot::PlotSample() : samples.first();
     if (!m_startTime.isValid()) {
         m_startTime = timestamp;
     }
@@ -482,16 +573,6 @@ void ProtocolAnalysisWindow::appendFrame(const QDateTime &timestamp, const QByte
     ++m_frameCount;
     // Clear absent fields in shorter frames instead of leaving an older value
     // looking like a measurement from this frame.
-    QStringList names;
-    if (item.payloadFields.isEmpty()) {
-        for (const auto &value : values) {
-            names.append(value.name);
-        }
-    } else {
-        for (const auto &field : item.payloadFields) {
-            names.append(field.name);
-        }
-    }
     for (const auto &name : names) {
         const int row = channelFor(item.name, address, name);
         if (row < 0) {

@@ -517,6 +517,105 @@ class ProtocolAnalysisTest : public QObject
         QCOMPARE(samples.first().size(), 1);
         QCOMPARE(samples.first().first().value, 12.5);
     }
+
+    void updatingUnselectedTemplatesPreservesActiveChannelsAndPlot()
+    {
+        ProtocolAnalysisWindow window;
+        auto active = motorTemplate();
+        auto other = motorTemplate();
+        other.name = QStringLiteral("Sensors");
+        other.header = QByteArray::fromHex("BB66");
+
+        window.setProtocolTemplates({active}, active.name);
+        window.setParsingEnabled(true);
+        window.show();
+
+        const auto now = QDateTime::currentDateTime();
+        window.appendRecord(now, motorFrame(1, 7033));
+        values(window)->item(0, 0)->setCheckState(Qt::Checked);
+        window.appendRecord(now.addSecs(1), motorFrame(1, 7100));
+        QCOMPARE(values(window)->rowCount(), 3);
+        QCOMPARE(plot(window)->points(0).size(), 2);
+        QTRY_COMPARE(values(window)->item(0, 3)->text(), QStringLiteral("71"));
+
+        // Adding an unselected template preserves active rows and plot history.
+        window.setProtocolTemplates({active, other});
+        QCOMPARE(values(window)->rowCount(), 3);
+        QCOMPARE(plot(window)->points(0).size(), 2);
+        QCOMPARE(values(window)->item(0, 3)->text(), QStringLiteral("71"));
+
+        // Editing an unselected template also preserves active rows and plot history.
+        other.payloadFields[0].scale = 0.05;
+        window.setProtocolTemplates({active, other});
+        QCOMPARE(values(window)->rowCount(), 3);
+        QCOMPARE(plot(window)->points(0).size(), 2);
+        QCOMPARE(values(window)->item(0, 3)->text(), QStringLiteral("71"));
+
+        // Active template continues appending onto the existing curve.
+        window.appendRecord(now.addSecs(2), motorFrame(1, 7200));
+        QCOMPARE(plot(window)->points(0).size(), 3);
+
+        // Editing the active template resets its channels and plot.
+        active.payloadFields[0].scale = 0.02;
+        window.setProtocolTemplates({active, other});
+        QCOMPARE(values(window)->rowCount(), 0);
+        QCOMPARE(plot(window)->points(0).size(), 0);
+    }
+
+    void textFrameProtocolSeparatesDevicesAndPlotsValues()
+    {
+        AppProtocol::ProtocolTemplate item = AppProtocol::defaultTextTemplate();
+        item.name = QStringLiteral("TextMotors");
+        item.format = AppProtocol::FrameFormat::Text;
+        item.textPrefix = QStringLiteral("$MOTOR,");
+        item.textDelimiter = QStringLiteral(",");
+        item.textTerminator = QStringLiteral("\r\n");
+        item.textAddressColumn = 0;
+        item.textChecksumMode = QStringLiteral("nmea-xor");
+        item.textFields = {{QStringLiteral("Speed"), 1, 0.1, 0.0}, {QStringLiteral("Current"), 2, 1.0, 0.0}};
+
+        const auto nmeaFrame = [](const QByteArray &body) {
+            quint8 cs = 0;
+            const qsizetype start = body.startsWith('$') ? 1 : 0;
+            for (qsizetype i = start; i < body.size(); ++i) {
+                cs ^= static_cast<quint8>(body.at(i));
+            }
+            return body + '*' + QStringLiteral("%1").arg(cs, 2, 16, QLatin1Char('0')).toUpper().toLatin1() + "\r\n";
+        };
+
+        const QByteArray motor1 = nmeaFrame("$MOTOR,01,1500,12.5");
+        const QByteArray motor2 = nmeaFrame("$MOTOR,02,1800,14.0");
+        QByteArray corrupt = motor1;
+        corrupt[corrupt.size() - 3] = (corrupt.at(corrupt.size() - 3) == '0') ? '1' : '0';
+
+        ProtocolAnalysisWindow window;
+        window.setProtocolTemplates({item}, item.name);
+        window.setParsingEnabled(true);
+        window.show();
+
+        const auto now = QDateTime::currentDateTime();
+        window.appendRecord(now, motor1.left(8), true);
+        QCOMPARE(values(window)->rowCount(), 0);
+        window.appendRecord(now, motor1.mid(8) + corrupt, true);
+        window.appendRecord(now.addMSecs(500), motor2, true);
+
+        auto *table = values(window);
+        QCOMPARE(table->rowCount(), 4);
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("01"));
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("Speed"));
+        QCOMPARE(table->item(2, 1)->text(), QStringLiteral("02"));
+        QCOMPARE(table->item(2, 2)->text(), QStringLiteral("Speed"));
+        QTRY_COMPARE(table->item(0, 3)->text(), QStringLiteral("150"));
+        QTRY_COMPARE(table->item(1, 3)->text(), QStringLiteral("12.5"));
+        QTRY_COMPARE(table->item(2, 3)->text(), QStringLiteral("180"));
+        QTRY_COMPARE(table->item(3, 3)->text(), QStringLiteral("14"));
+
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        table->item(2, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(plot(window)->seriesCount(), 2);
+        QCOMPARE(plot(window)->points(0).first().y(), 150.0);
+        QCOMPARE(plot(window)->points(1).first().y(), 180.0);
+    }
 };
 
 QTEST_MAIN(ProtocolAnalysisTest)

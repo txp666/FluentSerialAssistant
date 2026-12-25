@@ -4,6 +4,8 @@
 
 #include <FluentQtWidgets/FluentQtWidgets.h>
 
+#include <QtCore/QHash>
+
 class WorkbenchPage;
 
 class WorkbenchSessionsPage : public QWidget
@@ -20,13 +22,18 @@ class WorkbenchSessionsPage : public QWidget
     };
 
     explicit WorkbenchSessionsPage(QWidget *parent = nullptr);
+    ~WorkbenchSessionsPage() override;
 
     void saveSettings() const;
+    void saveWorkspaceSettings() const;
     void installTitleBarTabs(FluentQt::FluentTitleBar *titleBar);
     void setTitleBarTabsVisible(bool visible);
     QList<ControlSessionEntry> controlSessions() const;
     AppControl::SessionControl *controlSession(const QString &id = QString()) const;
     bool selectControlSession(const QString &id);
+    void renameSession(int index, const QString &alias);
+    WorkbenchPage *addBlankSession();
+    bool closeSession(int index, bool confirmIfActive = true);
 
   public slots:
     void setTerminalFontFamily(const QString &family);
@@ -37,14 +44,23 @@ class WorkbenchSessionsPage : public QWidget
     void settingsRequested();
 
   private:
-    WorkbenchPage *addSession(WorkbenchPage *source = nullptr, bool restoreSavedSession = false);
+    WorkbenchPage *addSession(WorkbenchPage *source = nullptr, bool restoreSavedSession = false,
+                              bool persistWorkspace = true);
     WorkbenchPage *currentSession() const;
-    void closeSession(int index);
+    bool restoreWorkspaceSettings();
+    void registerSessionTab(WorkbenchPage *session, int sessionNumber);
+    void updateTabPresentation(WorkbenchPage *session);
+    void updateAllTabPresentations();
+    void promptRenameSession(int index);
+    void showTabContextMenu(const QPoint &pos);
     void updateTitleBarTabMetrics();
+    QString defaultTitleFor(const WorkbenchPage *session) const;
     QString nextRouteKey() const;
     QString nextTitle() const;
 
     FluentQt::TabWidget *m_tabs = nullptr;
     FluentQt::FluentTitleBar *m_titleBar = nullptr;
+    QHash<const WorkbenchPage *, int> m_sessionNumbers;
     int m_nextSession = 1;
+    bool m_destroying = false;
 };

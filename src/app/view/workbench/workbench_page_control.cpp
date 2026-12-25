@@ -119,6 +119,9 @@ bool WorkbenchPage::controlSendBytes(const QByteArray &data, const QString &sour
         }
         return false;
     }
+    if (rejectIfFileSendActive(QString(), error)) {
+        return false;
+    }
     if (!m_serial.writeData(data, error)) {
         return false;
     }
@@ -219,8 +222,8 @@ bool WorkbenchPage::controlShowPlot(const AppPlot::ParserConfig &config, bool cl
     }
 
     const auto protocolTemplate = selectedProtocolTemplate();
-    const bool usesPayload = config.protocol == AppPlot::Protocol::Binary &&
-                             config.binarySource == AppPlot::BinarySource::Payload;
+    const bool usesPayload =
+        config.protocol == AppPlot::Protocol::Binary && config.binarySource == AppPlot::BinarySource::Payload;
     QuickPlotWindow *plotWindow = m_controlPlotWindow;
     if (!plotWindow || !plotWindow->isVisible()) {
         plotWindow = createQuickPlotWindow(config, usesPayload ? &protocolTemplate : nullptr);

@@ -1,5 +1,6 @@
 #include "app/core/app_i18n.h"
 #include "app/core/app_settings.h"
+#include "app/core/hex_utils.h"
 #include "app/view/workbench_page.h"
 
 #include <FluentQtWidgets/FluentQtWidgets.h>
@@ -134,8 +135,7 @@ class TerminalViewTest : public QObject
         QVERIFY(actions);
         QVERIFY(!page.m_terminalStatsLabels.isEmpty());
         QVERIFY(!page.m_terminalStatsGroups.isEmpty());
-        const QString totalText =
-            locale == QStringLiteral("en_US") ? QStringLiteral("Total") : QStringLiteral("累计");
+        const QString totalText = locale == QStringLiteral("en_US") ? QStringLiteral("Total") : QStringLiteral("累计");
         QVERIFY(std::any_of(page.m_terminalStatsLabels.cbegin(), page.m_terminalStatsLabels.cend(),
                             [&totalText](const auto *label) { return label->text() == totalText; }));
         const auto buttons = actions->findChildren<FluentQt::ToolButton *>(QString(), Qt::FindDirectChildrenOnly);
@@ -1154,13 +1154,15 @@ class TerminalViewTest : public QObject
         QVERIFY(page.m_terminalReviewingHistory);
         QVERIFY(followButton->isVisible());
 
-        // Pausing display hides the pill; unpausing restores it while still reviewing.
+        // Pausing display switches the floating pill to paused mode; unpausing restores review mode.
         page.m_pauseCheck->setChecked(true);
         QCoreApplication::processEvents();
-        QVERIFY(!followButton->isVisible());
+        QVERIFY(followButton->isVisible());
+        QCOMPARE(followButton->text(), AppI18n::text("⏸ 已暂停 · 继续显示"));
         page.m_pauseCheck->setChecked(false);
         QCoreApplication::processEvents();
         QVERIFY(followButton->isVisible());
+        QCOMPARE(followButton->text(), QStringLiteral("New data · Jump to latest"));
 
         // Clicking the floating pill jumps to the latest logs and resumes following.
         followButton->click();
@@ -1452,6 +1454,144 @@ class TerminalViewTest : public QObject
         QVERIFY(page.m_terminalView->textCursor().block().text().contains(QStringLiteral("record-1050")));
         page.m_terminalSearchPrevButton->click();
         QVERIFY(page.m_terminalView->textCursor().block().text().contains(QStringLiteral("record-1150")));
+    }
+
+    void pauseFreezesSnapshotAcrossDisplayModeChanges()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        preparePage(page, true);
+        for (int row = 0; row < 10; ++row) {
+            page.handleReceivedData(logLine(row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+
+        page.m_pauseCheck->setChecked(true);
+        QCoreApplication::processEvents();
+        QVERIFY(page.m_terminalFollowButton->isVisible());
+        QCOMPARE(page.m_terminalFollowButton->text(), AppI18n::text("⏸ 已暂停 · 继续显示"));
+
+        for (int row = 10; row < 15; ++row) {
+            page.handleReceivedData(logLine(row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+        QVERIFY(!page.m_terminalView->toPlainText().contains(QStringLiteral("record-0010")));
+        QCOMPARE(page.m_terminalFollowButton->text(), AppI18n::text("⏸ 已暂停（+%1）· 继续显示").arg(5));
+
+        page.m_displayModeSegment->setCurrentItem(QStringLiteral("hex"));
+        QCoreApplication::processEvents();
+        QVERIFY(page.m_terminalView->toPlainText().contains(bytesToHex(QByteArrayLiteral("record-0009"))));
+        QVERIFY(!page.m_terminalView->toPlainText().contains(bytesToHex(QByteArrayLiteral("record-0010"))));
+        QCOMPARE(page.m_terminalFollowButton->text(), AppI18n::text("⏸ 已暂停（+%1）· 继续显示").arg(5));
+
+        page.m_displayModeSegment->setCurrentItem(QStringLiteral("text"));
+        page.m_timestampCheck->setChecked(true);
+        QCoreApplication::processEvents();
+        QVERIFY(page.m_terminalView->toPlainText().contains(QStringLiteral("record-0009")));
+        QVERIFY(!page.m_terminalView->toPlainText().contains(QStringLiteral("record-0010")));
+        QCOMPARE(page.m_terminalFollowButton->text(), AppI18n::text("⏸ 已暂停（+%1）· 继续显示").arg(5));
+
+        page.m_terminalFollowButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!page.m_pauseCheck->isChecked());
+        QVERIFY(!page.m_terminalFollowButton->isVisible());
+        QVERIFY(page.m_terminalView->toPlainText().contains(QStringLiteral("record-0010")));
+        QVERIFY(page.m_terminalView->toPlainText().contains(QStringLiteral("record-0014")));
+    }
+
+    void reRenderPreservesReadingAnchorAcrossHexToggle()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        preparePage(page, false);
+        page.m_terminalView->setLineWrapMode(QTextEdit::WidgetWidth);
+        for (int row = 0; row < 200; ++row) {
+            page.handleReceivedData(logLine(row));
+        }
+        page.flushPendingLines();
+        QCoreApplication::processEvents();
+
+        const auto it = page.m_terminalRecordRanges.constFind(100);
+        QVERIFY(it != page.m_terminalRecordRanges.cend());
+        QTextCursor anchor(page.m_terminalView->document());
+        anchor.setPosition(it->position);
+        auto *scrollBar = page.m_terminalView->verticalScrollBar();
+        const int anchorY = page.m_terminalView->cursorRect(anchor).top();
+        scrollBar->setValue(scrollBar->value() + anchorY);
+        QCoreApplication::processEvents();
+        QVERIFY2(firstVisibleLine(page).contains(QStringLiteral("record-0100")), qPrintable(firstVisibleLine(page)));
+
+        page.m_displayModeSegment->setCurrentItem(QStringLiteral("hex"));
+        QCoreApplication::processEvents();
+        const QString expectedHex = bytesToHex(QByteArrayLiteral("record-0100"));
+        QVERIFY2(firstVisibleLine(page).contains(expectedHex), qPrintable(firstVisibleLine(page)));
+
+        page.m_displayModeSegment->setCurrentItem(QStringLiteral("text"));
+        QCoreApplication::processEvents();
+        QVERIFY2(firstVisibleLine(page).contains(QStringLiteral("record-0100")), qPrintable(firstVisibleLine(page)));
+    }
+
+    void ansiColorLogsAndCarriageReturnProgressOverwriteInPlace()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        preparePage(page, false);
+        QVERIFY(page.m_ansiModeCombo);
+        QCOMPARE(page.m_ansiModeCombo->currentData().toString(), QStringLiteral("color"));
+
+        // Split an ANSI SGR sequence across two receive chunks.
+        page.handleReceivedData(QByteArrayLiteral("\x1b[0;3"));
+        page.flushPendingLines();
+        page.handleReceivedData(QByteArrayLiteral("2mI (120) wifi: connected\x1b[0m\r\n"));
+        page.flushPendingLines();
+
+        // Stream in-line carriage-return progress updates ending with CRLF.
+        page.handleReceivedData(QByteArrayLiteral("Flashing 10%\r"));
+        page.flushPendingLines();
+        page.handleReceivedData(QByteArrayLiteral("Flashing 50%\r"));
+        page.flushPendingLines();
+        page.handleReceivedData(QByteArrayLiteral("Flashing 100%\r\n"));
+        page.flushPendingLines();
+
+        const QStringList lines = page.m_terminalView->toPlainText().split(QLatin1Char('\n'));
+        QCOMPARE(lines.size(), 2);
+        QCOMPARE(lines.at(0), QStringLiteral("« I (120) wifi: connected"));
+        QCOMPARE(lines.at(1), QStringLiteral("« Flashing 100%"));
+        QVERIFY(!page.m_records.at(1).displayText.contains(QChar(0x1B)));
+
+        // Verify ANSI green foreground was applied on "wifi".
+        const QString fullText = page.m_terminalView->toPlainText();
+        const int wifiPos = fullText.indexOf(QStringLiteral("wifi"));
+        QVERIFY(wifiPos >= 0);
+        {
+            QTextCursor c(page.m_terminalView->document());
+            c.setPosition(wifiPos + 1);
+            QVERIFY(c.charFormat().foreground().style() != Qt::NoBrush);
+            const QColor fg = c.charFormat().foreground().color();
+            QVERIFY(fg.green() > fg.red() && fg.green() > fg.blue());
+        }
+
+        // Switch to Strip mode: clean text remains, no ANSI foreground color.
+        page.m_ansiModeCombo->setCurrentIndex(page.m_ansiModeCombo->findData(QStringLiteral("strip")));
+        QCoreApplication::processEvents();
+        const QStringList strippedLines = page.m_terminalView->toPlainText().split(QLatin1Char('\n'));
+        QCOMPARE(strippedLines.size(), 2);
+        QCOMPARE(strippedLines.at(0), QStringLiteral("« I (120) wifi: connected"));
+        QCOMPARE(strippedLines.at(1), QStringLiteral("« Flashing 100%"));
+        {
+            const int pos = page.m_terminalView->toPlainText().indexOf(QStringLiteral("wifi"));
+            QVERIFY(pos >= 0);
+            QTextCursor c(page.m_terminalView->document());
+            c.setPosition(pos + 1);
+            QCOMPARE(c.charFormat().foreground().style(), Qt::NoBrush);
+        }
+
+        // Switch to RawSymbols mode: control characters render as visible Unicode symbols.
+        page.m_ansiModeCombo->setCurrentIndex(page.m_ansiModeCombo->findData(QStringLiteral("raw")));
+        QCoreApplication::processEvents();
+        const QString rawText = page.m_terminalView->toPlainText();
+        QVERIFY(rawText.contains(QChar(u'\u241B')));
+        QVERIFY(rawText.contains(QStringLiteral("[0;32m")));
+        QVERIFY(rawText.contains(QChar(u'\u240D')));
     }
 };
 

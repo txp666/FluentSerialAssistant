@@ -14,6 +14,11 @@ void WorkbenchPage::showDataTableWindow()
         m_dataTableWindow = new DataTableWindow(this);
         connect(m_dataTableWindow, &DataTableWindow::refreshRequested, this, &WorkbenchPage::refreshDataTableWindow);
         connect(m_dataTableWindow, &DataTableWindow::locateRequested, this, &WorkbenchPage::locateRecordInTerminal);
+        connect(m_dataTableWindow, &DataTableWindow::pausedChanged, this, [this](bool paused) {
+            if (!paused) {
+                flushDataTableWindow();
+            }
+        });
         connect(&m_dataTableTimer, &QTimer::timeout, this, &WorkbenchPage::flushDataTableWindow);
         m_dataTableTimer.start(50);
         const auto refreshVisibleTable = [this]() {
@@ -21,8 +26,13 @@ void WorkbenchPage::showDataTableWindow()
                 refreshDataTableWindow();
             }
         };
-        connect(m_checksumAlgorithmCombo, &FluentQt::ComboBox::currentIndexChanged, this, refreshVisibleTable);
-        connect(m_checksumByteOrderCombo, &FluentQt::ComboBox::currentIndexChanged, this, refreshVisibleTable);
+        const auto updateVisibleChecksum = [this]() {
+            if (m_dataTableWindow->isVisible()) {
+                m_dataTableWindow->setChecksumConfig(checksumAlgorithmKey(), checksumByteOrder());
+            }
+        };
+        connect(m_checksumAlgorithmCombo, &FluentQt::ComboBox::currentIndexChanged, this, updateVisibleChecksum);
+        connect(m_checksumByteOrderCombo, &FluentQt::ComboBox::currentIndexChanged, this, updateVisibleChecksum);
         connect(FluentQt::FluentConfig::instance(), &FluentQt::FluentConfig::localeNameChanged, this,
                 refreshVisibleTable);
     }
@@ -36,6 +46,7 @@ void WorkbenchPage::showDataTableWindow()
 void WorkbenchPage::refreshDataTableWindow()
 {
     if (m_dataTableWindow) {
+        m_dataTableWindow->setChecksumConfig(checksumAlgorithmKey(), checksumByteOrder());
         m_dataTableWindow->setRecords(dataTableRecords());
         m_dataTableNextRecordIndex = m_firstRecordIndex + m_records.size();
     }
@@ -43,7 +54,7 @@ void WorkbenchPage::refreshDataTableWindow()
 
 void WorkbenchPage::flushDataTableWindow()
 {
-    if (!m_dataTableWindow || !m_dataTableWindow->isVisible()) {
+    if (!m_dataTableWindow || !m_dataTableWindow->isVisible() || m_dataTableWindow->isPaused()) {
         return;
     }
 
@@ -55,7 +66,7 @@ void WorkbenchPage::flushDataTableWindow()
     QVector<DataTableRecord> rows;
     rows.reserve(m_records.size() - first);
     for (int i = first; i < m_records.size(); ++i) {
-        rows.append(dataTableRecord(i, m_records.at(i)));
+        rows.append(dataTableRecord(i, m_records.at(i), false));
     }
     m_dataTableWindow->appendRecords(rows, m_firstRecordIndex);
     m_dataTableNextRecordIndex = nextRecordIndex;
@@ -66,12 +77,12 @@ QVector<DataTableRecord> WorkbenchPage::dataTableRecords() const
     QVector<DataTableRecord> rows;
     rows.reserve(m_records.size());
     for (int i = 0; i < m_records.size(); ++i) {
-        rows.append(dataTableRecord(i, m_records.at(i)));
+        rows.append(dataTableRecord(i, m_records.at(i), false));
     }
     return rows;
 }
 
-DataTableRecord WorkbenchPage::dataTableRecord(int recordIndex, const SessionRecord &record) const
+DataTableRecord WorkbenchPage::dataTableRecord(int recordIndex, const SessionRecord &record, bool eagerFormat) const
 {
     DataTableRecord row;
     row.recordIndex = m_firstRecordIndex + recordIndex;
@@ -79,14 +90,18 @@ DataTableRecord WorkbenchPage::dataTableRecord(int recordIndex, const SessionRec
     row.direction = directionText(record.direction);
     row.source = record.sourceLabel;
     row.length = record.bytes.size();
-    row.hex = bytesToHex(record.bytes);
+    row.bytes = record.bytes;
     row.text = record.displayText;
 
-    const AppChecksum::ChecksumResult checksum =
-        AppChecksum::calculate(record.bytes, checksumAlgorithmKey(), checksumByteOrder());
-    row.checksum = checksum.ok ? QStringLiteral("%1: %2").arg(AppChecksum::labelForAlgorithm(checksumAlgorithmKey()),
-                                                              bytesToHex(checksum.bytes))
-                               : checksum.errorMessage;
+    if (eagerFormat) {
+        row.hex = bytesToHex(record.bytes);
+        const AppChecksum::ChecksumResult checksum =
+            AppChecksum::calculate(record.bytes, checksumAlgorithmKey(), checksumByteOrder());
+        row.checksum = checksum.ok
+                           ? QStringLiteral("%1: %2").arg(AppChecksum::labelForAlgorithm(checksumAlgorithmKey()),
+                                                          bytesToHex(checksum.bytes))
+                           : checksum.errorMessage;
+    }
     return row;
 }
 
@@ -107,6 +122,11 @@ void WorkbenchPage::locateRecordInTerminal(qint64 recordId)
     }
     if (m_records.at(recordIndex).direction == RecordDirection::Tx && m_showTxCheck && !m_showTxCheck->isChecked()) {
         m_showTxCheck->setChecked(true);
+    }
+
+    if (m_pauseCheck && m_pauseCheck->isChecked() && m_terminalPausedEndRecordId >= 0 &&
+        recordId >= m_terminalPausedEndRecordId) {
+        m_terminalPausedEndRecordId = recordId + 1;
     }
 
     renderTerminal();

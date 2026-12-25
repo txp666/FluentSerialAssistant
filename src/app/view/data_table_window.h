@@ -24,13 +24,21 @@ class DataTableWindow : public QWidget
 
     void setRecords(const QVector<DataTableRecord> &records);
     void appendRecords(const QVector<DataTableRecord> &records, qint64 firstRecordIndex);
+    void setChecksumConfig(const QString &algorithmKey, AppChecksum::ByteOrder byteOrder);
+    void setPaused(bool paused);
+    bool isPaused() const;
 
   signals:
     void locateRequested(qint64 recordIndex);
     void refreshRequested();
+    void pausedChanged(bool paused);
+
+  protected:
+    void changeEvent(QEvent *event) override;
 
   private:
     void applyFilter();
+    void updatePauseButtonMetrics();
     void updateStatus();
     void updateActionState();
     qint64 selectedRecordIndex() const;
@@ -48,8 +56,12 @@ class DataTableWindow : public QWidget
     DataTableModel *m_model = nullptr;
     DataTableFilterModel *m_proxy = nullptr;
     QTimer m_filterTimer;
+    FluentQt::PushButton *m_pauseButton = nullptr;
     FluentQt::PushButton *m_copyButton = nullptr;
     FluentQt::PushButton *m_copyHexButton = nullptr;
     FluentQt::PushButton *m_locateButton = nullptr;
     FluentQt::CaptionLabel *m_statusLabel = nullptr;
+    bool m_paused = false;
+    bool m_followingBottom = true;
+    bool m_updatingScroll = false;
 };

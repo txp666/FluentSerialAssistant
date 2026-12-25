@@ -276,55 +276,96 @@ void WorkbenchPage::handleAutoReplyReceivedData(const QByteArray &data)
         m_autoReplyBuffer.remove(0, m_autoReplyBuffer.size() - MaxAutoReplyBufferBytes);
     }
 
-    QList<AutoReplyRule> matchedRules;
-    for (const AutoReplyRule &rule : m_autoReplyRules) {
-        if (rule.enabled && autoReplyRuleMatches(rule, m_autoReplyBuffer)) {
-            matchedRules.append(rule);
-        }
-    }
-    if (matchedRules.isEmpty()) {
-        return;
-    }
-
-    m_autoReplyBuffer.clear();
     QStringList names;
-    names.reserve(matchedRules.size());
-    for (const AutoReplyRule &rule : matchedRules) {
-        names.append(rule.name.isEmpty() ? rule.pattern.simplified() : rule.name);
-        const int delayMs = qBound(0, rule.delayMs, 600000);
-        if (delayMs <= 0) {
-            sendAutoReplyRule(rule);
-        } else {
-            const quint64 generation = m_connectionGeneration;
-            QTimer::singleShot(delayMs, this, [this, rule, generation]() {
-                if (generation == m_connectionGeneration) {
-                    sendAutoReplyRule(rule);
-                }
-            });
+    for (int pass = 0; pass < 16 && !m_autoReplyBuffer.isEmpty() && m_serial.isOpen(); ++pass) {
+        QList<AutoReplyRule> matchedRules;
+        int maxConsumed = 0;
+        for (const AutoReplyRule &rule : m_autoReplyRules) {
+            if (!rule.enabled) {
+                continue;
+            }
+            const int endOffset = autoReplyMatchEndOffset(rule, m_autoReplyBuffer);
+            if (endOffset >= 0) {
+                matchedRules.append(rule);
+                maxConsumed = qMax(maxConsumed, endOffset);
+            }
+        }
+        if (matchedRules.isEmpty()) {
+            break;
+        }
+
+        const int consumeBytes = qBound(1, maxConsumed, static_cast<int>(m_autoReplyBuffer.size()));
+        m_autoReplyBuffer.remove(0, consumeBytes);
+
+        for (const AutoReplyRule &rule : matchedRules) {
+            names.append(rule.name.isEmpty() ? rule.pattern.simplified() : rule.name);
+            const int delayMs = qBound(0, rule.delayMs, 600000);
+            if (delayMs <= 0) {
+                sendAutoReplyRule(rule);
+            } else {
+                const quint64 generation = m_connectionGeneration;
+                QTimer::singleShot(delayMs, this, [this, rule, generation]() {
+                    if (generation == m_connectionGeneration) {
+                        sendAutoReplyRule(rule);
+                    }
+                });
+            }
         }
     }
 
-    if (m_autoReplyStatusLabel) {
+    if (!names.isEmpty() && m_autoReplyStatusLabel) {
         m_autoReplyStatusLabel->setText(AppI18n::text("已匹配：%1").arg(names.join(AppI18n::text("、"))));
     }
 }
 
-bool WorkbenchPage::autoReplyRuleMatches(const AutoReplyRule &rule, const QByteArray &buffer) const
+int WorkbenchPage::autoReplyMatchEndOffset(const AutoReplyRule &rule, const QByteArray &buffer) const
 {
     if (rule.pattern.isEmpty() || buffer.isEmpty()) {
-        return false;
+        return -1;
     }
     if (rule.matchMode == QStringLiteral("hex")) {
         const HexParseResult result = parseHexPayload(rule.pattern);
-        return result.ok && !result.bytes.isEmpty() && buffer.contains(result.bytes);
+        if (!result.ok || result.bytes.isEmpty()) {
+            return -1;
+        }
+        const int idx = buffer.indexOf(result.bytes);
+        return idx >= 0 ? idx + static_cast<int>(result.bytes.size()) : -1;
     }
 
-    const QString decoded = AppTextEncoding::decode(buffer, receiveEncodingKey());
+    const QString encoding = receiveEncodingKey();
+    const QString decoded = AppTextEncoding::decode(buffer, encoding);
+    int endCharPos = -1;
     if (rule.matchMode == QStringLiteral("regex")) {
         const QRegularExpression regex(rule.pattern);
-        return regex.isValid() && regex.match(decoded).hasMatch();
+        if (!regex.isValid()) {
+            return -1;
+        }
+        const QRegularExpressionMatch match = regex.match(decoded);
+        if (!match.hasMatch()) {
+            return -1;
+        }
+        if (match.capturedLength(0) == 0) {
+            return static_cast<int>(buffer.size());
+        }
+        endCharPos = static_cast<int>(match.capturedEnd(0));
+    } else {
+        const int idx = decoded.indexOf(rule.pattern);
+        if (idx < 0) {
+            return -1;
+        }
+        endCharPos = idx + static_cast<int>(rule.pattern.size());
     }
-    return decoded.contains(rule.pattern);
+
+    const AppTextEncoding::EncodeResult encodedPrefix = AppTextEncoding::encode(decoded.left(endCharPos), encoding);
+    if (encodedPrefix.ok && buffer.startsWith(encodedPrefix.bytes)) {
+        return static_cast<int>(encodedPrefix.bytes.size());
+    }
+    return static_cast<int>(buffer.size());
+}
+
+bool WorkbenchPage::autoReplyRuleMatches(const AutoReplyRule &rule, const QByteArray &buffer) const
+{
+    return autoReplyMatchEndOffset(rule, buffer) >= 0;
 }
 
 void WorkbenchPage::sendAutoReplyRule(const AutoReplyRule &rule)
@@ -344,24 +385,16 @@ void WorkbenchPage::sendAutoReplyRule(const AutoReplyRule &rule)
         }
         return;
     }
-    bool checksumOk = false;
-    const QByteArray output = payloadWithOptionalChecksum(payload, rule.lineEnding, &checksumOk);
-    if (!checksumOk) {
-        if (m_autoReplyStatusLabel) {
-            m_autoReplyStatusLabel->setText(AppI18n::text("自动应答校验失败：%1").arg(rule.name));
-        }
-        return;
-    }
 
     QString error;
-    if (!m_serial.writeData(output, &error)) {
+    if (!m_serial.writeData(payload, &error)) {
         if (m_autoReplyStatusLabel) {
             m_autoReplyStatusLabel->setText(AppI18n::text("自动应答发送失败：%1").arg(error));
         }
         return;
     }
 
-    appendRecord(RecordDirection::Tx, output, true, AppI18n::text("自动应答"));
+    appendRecord(RecordDirection::Tx, payload, true, AppI18n::text("自动应答"));
     if (m_autoReplyStatusLabel) {
         const QString name = rule.name.isEmpty() ? rule.pattern.simplified() : rule.name;
         m_autoReplyStatusLabel->setText(AppI18n::text("已应答：%1").arg(name));

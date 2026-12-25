@@ -1,6 +1,7 @@
 #include "app/view/terminal_color_dialog.h"
 
 #include "app/core/app_i18n.h"
+#include "app/view/dialog_button_normalizer.h"
 #include "app/view/muted_text.h"
 
 #include <FluentQtWidgets/FluentQtWidgets.h>
@@ -186,6 +187,7 @@ TerminalColorDialog::TerminalColorDialog(const AppTerminal::ColorConfig &config,
     auto *applyButton = new PrimaryPushButton(AppI18n::text("应用"), this);
     applyButton->setObjectName(QStringLiteral("terminalColorApplyButton"));
     applyButton->setDefault(true);
+    AppUi::configureDialogFooterButtons(cancelButton, applyButton);
     buttons->addWidget(cancelButton);
     buttons->addWidget(applyButton);
     root->addLayout(buttons);

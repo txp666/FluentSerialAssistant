@@ -8,6 +8,7 @@ using namespace WorkbenchPagePrivate;
 QWidget *WorkbenchPage::createModbusSection()
 {
     auto *section = new ExpandSettingCard(FluentIcon::CommandPrompt, QStringLiteral("Modbus RTU"), QString(), this);
+    m_modbusCard = section;
     auto *root = cardBody(section);
 
     m_modbusSlaveEdit = createNumberEdit(section, 1, 1, 247);
@@ -122,6 +123,7 @@ void WorkbenchPage::fillModbusRequest()
         return;
     }
 
+    m_modbusSessionActive = true;
     m_hexSendCheck->setChecked(true);
     const int eolIndex = m_lineEndingCombo->findData(QStringLiteral("none"));
     if (eolIndex >= 0) {
@@ -140,6 +142,9 @@ void WorkbenchPage::sendModbusRequest()
         showWarning(AppI18n::text("无法发送 Modbus 请求"), AppI18n::text("请先连接串口"));
         return;
     }
+    if (rejectIfFileSendActive(AppI18n::text("无法发送 Modbus 请求"))) {
+        return;
+    }
 
     bool ok = false;
     const QByteArray frame = currentModbusFrame(&ok);
@@ -147,6 +152,7 @@ void WorkbenchPage::sendModbusRequest()
         return;
     }
 
+    m_modbusSessionActive = true;
     QString error;
     if (!m_serial.writeData(frame, &error)) {
         showError(AppI18n::text("Modbus 发送失败"), error);
@@ -200,7 +206,10 @@ void WorkbenchPage::updateModbusUi()
 
 void WorkbenchPage::updateModbusResponseStatus(const QByteArray &data)
 {
-    if (!m_modbusStatusLabel || data.isEmpty()) {
+    if (!m_modbusStatusLabel || data.size() < 5 || data.size() > 256) {
+        return;
+    }
+    if (!m_modbusSessionActive && (!m_modbusCard || !m_modbusCard->isExpanded())) {
         return;
     }
 

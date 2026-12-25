@@ -6,20 +6,25 @@
 #include "app/view/protocol_payload_editor.h"
 #include <FluentQtWidgets/FluentQtWidgets.h>
 #include <QtCore/QMimeData>
+#include <QtCore/QScopedValueRollback>
+#include <QtCore/QSet>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QUrl>
 #include <QtGui/QDrag>
+#include <QtGui/QIntValidator>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtGui/QResizeEvent>
 #include <QtGui/QShowEvent>
 #include <QtGui/QStandardItemModel>
 #include <QtGui/QTextDocument>
+#include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QPlainTextEdit>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QTableWidgetItem>
 #include <QtWidgets/QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -163,7 +168,8 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     sampleLayout->setContentsMargins(12, 12, 12, 12);
     sampleLayout->setSpacing(6);
     auto *sampleToolbar = new QHBoxLayout;
-    sampleToolbar->addWidget(new StrongBodyLabel(AppI18n::text("样例帧 HEX"), sampleCard));
+    m_sampleHeading = new StrongBodyLabel(AppI18n::text("样例帧 HEX"), sampleCard);
+    sampleToolbar->addWidget(m_sampleHeading);
     sampleToolbar->addStretch();
     m_lastFrameButton = new PushButton(AppI18n::text("最新接收"), this);
     m_lastFrameButton->setObjectName(QStringLiteral("protocolTemplateLastFrameButton"));
@@ -212,13 +218,15 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     auto *resultsHeading = new QHBoxLayout;
     resultsHeading->addWidget(new StrongBodyLabel(AppI18n::text("字段解析"), resultsCard));
     resultsHeading->addStretch();
-    auto *positionHint = new CaptionLabel(AppI18n::text("拖动数据字段调整顺序与偏移"), resultsCard);
-    AppUi::setMutedTextColor(positionHint);
-    resultsHeading->addWidget(positionHint);
+    m_positionHint = new CaptionLabel(AppI18n::text("拖动数据字段调整顺序与偏移"), resultsCard);
+    AppUi::setMutedTextColor(m_positionHint);
+    resultsHeading->addWidget(m_positionHint);
     resultsLayout->addLayout(resultsHeading);
-    auto *fieldButtons = new QHBoxLayout;
+    m_binaryFieldBar = new QWidget(resultsCard);
+    auto *fieldButtons = new QHBoxLayout(m_binaryFieldBar);
+    fieldButtons->setContentsMargins(0, 0, 0, 0);
     fieldButtons->setSpacing(6);
-    fieldButtons->addWidget(new CaptionLabel(AppI18n::text("添加数据"), listPanel));
+    fieldButtons->addWidget(new CaptionLabel(AppI18n::text("添加数据"), m_binaryFieldBar));
     const QList<QPair<QString, AppPlot::BinaryType>> types{{QStringLiteral("1 B"), AppPlot::BinaryType::UInt8},
                                                            {QStringLiteral("2 B"), AppPlot::BinaryType::UInt16},
                                                            {QStringLiteral("4 B"), AppPlot::BinaryType::UInt32},
@@ -227,7 +235,7 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
                                                            {QStringLiteral("Float64"), AppPlot::BinaryType::Float64}};
     for (int i = 0; i < types.size(); ++i) {
         const auto entry = types.at(i);
-        auto *button = new PushButton(entry.first, listPanel);
+        auto *button = new PushButton(entry.first, m_binaryFieldBar);
         button->setFixedHeight(32);
         button->setObjectName(i == 0 ? QStringLiteral("protocolPayloadAddField")
                                      : QStringLiteral("protocolPayloadAdd-") + AppPlot::binaryTypeKey(entry.second));
@@ -237,11 +245,11 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
         connect(button, &PushButton::clicked, this, [this, type = entry.second]() { m_payloadEditor->addField(type); });
     }
     fieldButtons->addSpacing(6);
-    m_removeFieldButton = new PushButton(AppI18n::text("删除字段"), listPanel);
+    m_removeFieldButton = new PushButton(AppI18n::text("删除字段"), m_binaryFieldBar);
     m_removeFieldButton->setObjectName(QStringLiteral("protocolPayloadRemoveField"));
     fieldButtons->addWidget(m_removeFieldButton);
     fieldButtons->addStretch();
-    resultsLayout->addLayout(fieldButtons);
+    resultsLayout->addWidget(m_binaryFieldBar);
     auto *resultModel = new FieldResultModel(this);
     resultModel->moveField = [this](int field, int before) { return m_payloadEditor->moveFieldBefore(field, before); };
     m_resultModel = resultModel;
@@ -292,14 +300,26 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     auto *inspectorLayout = new QVBoxLayout(inspectorCard);
     inspectorLayout->setContentsMargins(12, 12, 12, 12);
     inspectorLayout->setSpacing(12);
-    m_sectionCombo = new ComboBox(inspectorCard);
+    m_formatSegment = new SegmentedWidget(inspectorCard);
+    m_formatSegment->setObjectName(QStringLiteral("protocolTemplateFormatSegment"));
+    m_formatSegment->addItem(QStringLiteral("binary"), AppI18n::text("二进制帧"));
+    m_formatSegment->addItem(QStringLiteral("text"), AppI18n::text("文本帧"));
+    m_formatSegment->setCurrentItem(QStringLiteral("binary"));
+    inspectorLayout->addWidget(m_formatSegment);
+
+    m_formatStack = new QStackedWidget(inspectorCard);
+    auto *binaryPage = new QWidget(m_formatStack);
+    auto *binaryPageLayout = new QVBoxLayout(binaryPage);
+    binaryPageLayout->setContentsMargins(0, 0, 0, 0);
+    binaryPageLayout->setSpacing(12);
+    m_sectionCombo = new ComboBox(binaryPage);
     m_sectionCombo->setObjectName(QStringLiteral("protocolTemplateSectionCombo"));
     m_sectionCombo->setAccessibleName(AppI18n::text("字段"));
     for (const auto &entry : frameKinds)
         m_sectionCombo->addItem(entry.second, QIcon(), entry.first);
     m_sectionCombo->addItem(AppI18n::text("数据字段"), QIcon(), QStringLiteral("field"));
-    inspectorLayout->addWidget(m_sectionCombo);
-    m_inspector = new QStackedWidget(inspectorCard);
+    binaryPageLayout->addWidget(m_sectionCombo);
+    m_inspector = new QStackedWidget(binaryPage);
     m_editorScroll = new SingleDirectionScrollArea(Qt::Vertical, m_inspector);
     m_editorScroll->setObjectName(QStringLiteral("protocolTemplateEditorScroll"));
     m_editorScroll->enableTransparentBackground();
@@ -318,7 +338,15 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
         m_payloadEditor = new ProtocolPayloadEditor;
     payloadScroll->setWidget(m_payloadEditor);
     m_inspector->addWidget(payloadScroll);
-    inspectorLayout->addWidget(m_inspector);
+    binaryPageLayout->addWidget(m_inspector, 1);
+    m_formatStack->addWidget(binaryPage);
+
+    auto *textScroll = new SingleDirectionScrollArea(Qt::Vertical, m_formatStack);
+    textScroll->enableTransparentBackground();
+    textScroll->setWidgetResizable(true);
+    textScroll->setWidget(createTextEditorPage(textScroll));
+    m_formatStack->addWidget(textScroll);
+    inspectorLayout->addWidget(m_formatStack, 1);
     configurationLayout->addWidget(inspectorCard, 1);
     splitter->addWidget(listPanel);
     splitter->addWidget(configurationPanel);
@@ -326,6 +354,8 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     splitter->setStretchFactor(1, 0);
     splitter->setSizes({790, 350});
     root->addWidget(splitter, 1);
+    connect(m_formatSegment, &SegmentedWidget::currentItemChanged, this,
+            [this](const QString &) { onTextConfigEdited(true); });
     connect(m_sectionCombo, &ComboBox::currentIndexChanged, this, [this](int index) {
         const QString kind = m_sectionCombo->itemData(index).toString();
         selectSection(kind, kind == QLatin1String("field") ? m_payloadEditor->selectedField() : -1);
@@ -336,8 +366,12 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
         updatePreview();
     });
     connect(m_lastFrameButton, &PushButton::clicked, this, [this]() {
-        if (!m_lastFrame.isEmpty())
-            setSampleHex(bytesToHex(m_lastFrame));
+        if (!m_lastFrame.isEmpty()) {
+            if (m_protocolTemplate.format == AppProtocol::FrameFormat::Text)
+                setSampleHex(QString::fromUtf8(m_lastFrame));
+            else
+                setSampleHex(bytesToHex(m_lastFrame));
+        }
     });
     connect(m_payloadEditor, &ProtocolPayloadEditor::fieldSelected, this, [this](int field) {
         selectSection(field >= 0 ? QStringLiteral("field") : QStringLiteral("header"), field);
@@ -350,7 +384,7 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
         });
     connect(m_resultTable->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this](const QModelIndex &index) {
-                if (!m_refreshing && index.isValid()) {
+                if (!m_refreshing && index.isValid() && m_protocolTemplate.format == AppProtocol::FrameFormat::Binary) {
                     const auto key = m_resultModel->index(index.row(), 0);
                     selectSection(key.data(Qt::UserRole).toString(), key.data(Qt::UserRole + 1).toInt());
                 }
@@ -366,8 +400,319 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
             updatePreview();
     });
     m_protocolTemplate = AppProtocol::defaultTemplate();
+    syncTextFieldsFromTemplate(m_protocolTemplate);
     generateMatchingSample();
     updateInspector();
+}
+
+QWidget *ProtocolTemplateWindow::createTextEditorPage(QWidget *parent)
+{
+    using namespace FluentQt;
+
+    auto *page = new QWidget(parent);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(0, 0, 4, 0);
+    layout->setSpacing(10);
+
+    auto *form = new QFormLayout;
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(8);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+    m_textPrefixEdit = new LineEdit(page);
+    m_textPrefixEdit->setObjectName(QStringLiteral("protocolTextPrefixEdit"));
+    m_textPrefixEdit->setPlaceholderText(QStringLiteral("$MOTOR,"));
+    form->addRow(AppI18n::text("前缀"), m_textPrefixEdit);
+
+    m_textDelimiterEdit = new LineEdit(page);
+    m_textDelimiterEdit->setObjectName(QStringLiteral("protocolTextDelimiterEdit"));
+    m_textDelimiterEdit->setText(QStringLiteral(","));
+    form->addRow(AppI18n::text("分隔符"), m_textDelimiterEdit);
+
+    m_textTerminatorCombo = new ComboBox(page);
+    m_textTerminatorCombo->setObjectName(QStringLiteral("protocolTextTerminatorCombo"));
+    m_textTerminatorCombo->addItem(QStringLiteral("LF / CRLF"), QIcon(), QStringLiteral("\n"));
+    m_textTerminatorCombo->addItem(QStringLiteral("CRLF"), QIcon(), QStringLiteral("\r\n"));
+    m_textTerminatorCombo->addItem(QStringLiteral("CR"), QIcon(), QStringLiteral("\r"));
+    m_textTerminatorCombo->addItem(QStringLiteral(";"), QIcon(), QStringLiteral(";"));
+    form->addRow(AppI18n::text("结束符"), m_textTerminatorCombo);
+
+    m_textAddressColumnEdit = new LineEdit(page);
+    m_textAddressColumnEdit->setObjectName(QStringLiteral("protocolTextAddressColumnEdit"));
+    m_textAddressColumnEdit->setValidator(new QIntValidator(-1, 31, m_textAddressColumnEdit));
+    m_textAddressColumnEdit->setText(QStringLiteral("-1"));
+    m_textAddressColumnEdit->setPlaceholderText(AppI18n::text("-1 表示无地址列"));
+    form->addRow(AppI18n::text("地址列"), m_textAddressColumnEdit);
+
+    m_textChecksumCombo = new ComboBox(page);
+    m_textChecksumCombo->setObjectName(QStringLiteral("protocolTextChecksumCombo"));
+    m_textChecksumCombo->addItem(AppI18n::text("无校验"), QIcon(), QStringLiteral("none"));
+    m_textChecksumCombo->addItem(AppI18n::text("NMEA *XX 异或"), QIcon(), QStringLiteral("nmea-xor"));
+    form->addRow(AppI18n::text("校验"), m_textChecksumCombo);
+
+    layout->addLayout(form);
+
+    auto *fieldsHeading = new StrongBodyLabel(AppI18n::text("文本字段"), page);
+    layout->addWidget(fieldsHeading);
+
+    m_textFieldsTable = new TableWidget(page);
+    m_textFieldsTable->setObjectName(QStringLiteral("protocolTextFieldsTable"));
+    m_textFieldsTable->setBorderVisible(true);
+    m_textFieldsTable->setBorderRadius(8);
+    m_textFieldsTable->setWordWrap(false);
+    m_textFieldsTable->setColumnCount(4);
+    m_textFieldsTable->setHorizontalHeaderLabels(
+        {AppI18n::text("字段"), AppI18n::text("列号"), AppI18n::text("倍率"), AppI18n::text("偏移")});
+    auto *header = m_textFieldsTable->horizontalHeader();
+    header->setSectionResizeMode(0, QHeaderView::Stretch);
+    header->setSectionResizeMode(1, QHeaderView::Fixed);
+    header->setSectionResizeMode(2, QHeaderView::Fixed);
+    header->setSectionResizeMode(3, QHeaderView::Fixed);
+    header->resizeSection(1, 52);
+    header->resizeSection(2, 60);
+    header->resizeSection(3, 60);
+    m_textFieldsTable->verticalHeader()->hide();
+    m_textFieldsTable->verticalHeader()->setDefaultSectionSize(34);
+    m_textFieldsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_textFieldsTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_textFieldsTable->setMinimumHeight(160);
+    layout->addWidget(m_textFieldsTable, 1);
+
+    auto *buttonRow = new QHBoxLayout;
+    buttonRow->setSpacing(8);
+    m_textAddFieldButton = new PushButton(icon(FluentIcon::Add), AppI18n::text("添加字段"), page);
+    m_textAddFieldButton->setObjectName(QStringLiteral("protocolTextAddFieldButton"));
+    m_textRemoveFieldButton = new PushButton(icon(FluentIcon::Delete), AppI18n::text("删除字段"), page);
+    m_textRemoveFieldButton->setObjectName(QStringLiteral("protocolTextRemoveFieldButton"));
+    buttonRow->addWidget(m_textAddFieldButton);
+    buttonRow->addWidget(m_textRemoveFieldButton);
+    buttonRow->addStretch(1);
+    layout->addLayout(buttonRow);
+
+    connect(m_textPrefixEdit, &LineEdit::textChanged, this, [this]() { onTextConfigEdited(false); });
+    connect(m_textDelimiterEdit, &LineEdit::textChanged, this, [this]() { onTextConfigEdited(false); });
+    connect(m_textTerminatorCombo, &ComboBox::currentIndexChanged, this, [this](int) { onTextConfigEdited(false); });
+    connect(m_textAddressColumnEdit, &LineEdit::textChanged, this, [this]() { onTextConfigEdited(false); });
+    connect(m_textChecksumCombo, &ComboBox::currentIndexChanged, this, [this](int) { onTextConfigEdited(false); });
+    connect(m_textFieldsTable, &QTableWidget::itemChanged, this,
+            [this](QTableWidgetItem *) { onTextConfigEdited(false); });
+    connect(m_textAddFieldButton, &PushButton::clicked, this, &ProtocolTemplateWindow::addDefaultTextField);
+    connect(m_textRemoveFieldButton, &PushButton::clicked, this, &ProtocolTemplateWindow::removeSelectedTextFields);
+
+    return page;
+}
+
+void ProtocolTemplateWindow::syncTextFieldsFromTemplate(const AppProtocol::ProtocolTemplate &protocolTemplate)
+{
+    QScopedValueRollback<bool> syncGuard(m_syncingTextUi, true);
+    const QString formatKey = AppProtocol::frameFormatKey(protocolTemplate.format);
+    if (m_formatSegment) {
+        const QSignalBlocker blocker(m_formatSegment);
+        m_formatSegment->setCurrentItem(formatKey);
+    }
+    if (m_textPrefixEdit) {
+        const QSignalBlocker blocker(m_textPrefixEdit);
+        m_textPrefixEdit->setText(protocolTemplate.textPrefix);
+    }
+    if (m_textDelimiterEdit) {
+        const QSignalBlocker blocker(m_textDelimiterEdit);
+        m_textDelimiterEdit->setText(protocolTemplate.textDelimiter.isEmpty() ? QStringLiteral(",")
+                                                                              : protocolTemplate.textDelimiter);
+    }
+    if (m_textTerminatorCombo) {
+        const QSignalBlocker blocker(m_textTerminatorCombo);
+        const int idx = m_textTerminatorCombo->findData(protocolTemplate.textTerminator);
+        m_textTerminatorCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_textAddressColumnEdit) {
+        const QSignalBlocker blocker(m_textAddressColumnEdit);
+        m_textAddressColumnEdit->setText(QString::number(protocolTemplate.textAddressColumn));
+    }
+    if (m_textChecksumCombo) {
+        const QSignalBlocker blocker(m_textChecksumCombo);
+        const QString mode =
+            protocolTemplate.textChecksumMode.isEmpty() ? QStringLiteral("none") : protocolTemplate.textChecksumMode;
+        const int idx = m_textChecksumCombo->findData(mode);
+        m_textChecksumCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (m_textFieldsTable) {
+        const QSignalBlocker blocker(m_textFieldsTable);
+        m_textFieldsTable->setRowCount(0);
+        for (const AppProtocol::TextField &field : protocolTemplate.textFields) {
+            addTextFieldRow(field);
+        }
+    }
+    updateFormatModeUi();
+}
+
+void ProtocolTemplateWindow::applyTextFieldsToTemplate(AppProtocol::ProtocolTemplate *protocolTemplate) const
+{
+    if (!protocolTemplate) {
+        return;
+    }
+    const QString formatKey = m_formatSegment ? m_formatSegment->currentItem() : QStringLiteral("binary");
+    protocolTemplate->format = AppProtocol::frameFormatFromKey(formatKey);
+    if (m_textPrefixEdit) {
+        protocolTemplate->textPrefix = m_textPrefixEdit->text();
+    }
+    if (m_textDelimiterEdit) {
+        protocolTemplate->textDelimiter = m_textDelimiterEdit->text();
+    }
+    if (m_textTerminatorCombo) {
+        const QString term = m_textTerminatorCombo->currentData().toString();
+        protocolTemplate->textTerminator = term.isEmpty() ? QStringLiteral("\n") : term;
+    }
+    if (m_textAddressColumnEdit) {
+        bool ok = false;
+        const int col = m_textAddressColumnEdit->text().trimmed().toInt(&ok);
+        protocolTemplate->textAddressColumn = ok ? qBound(-1, col, 31) : -1;
+    }
+    if (m_textChecksumCombo) {
+        const QString mode = m_textChecksumCombo->currentData().toString();
+        protocolTemplate->textChecksumMode = mode.isEmpty() ? QStringLiteral("none") : mode;
+    }
+    if (m_textFieldsTable) {
+        protocolTemplate->textFields.clear();
+        for (int row = 0; row < m_textFieldsTable->rowCount(); ++row) {
+            AppProtocol::TextField field;
+            auto *nameItem = m_textFieldsTable->item(row, 0);
+            auto *colItem = m_textFieldsTable->item(row, 1);
+            auto *scaleItem = m_textFieldsTable->item(row, 2);
+            auto *addItem = m_textFieldsTable->item(row, 3);
+            field.name = nameItem ? nameItem->text().simplified() : QString();
+            bool colOk = false;
+            const int column = colItem ? colItem->text().trimmed().toInt(&colOk) : -1;
+            field.column = colOk ? column : -1;
+            bool scaleOk = false;
+            const double scale = scaleItem ? scaleItem->text().trimmed().toDouble(&scaleOk) : 1.0;
+            field.scale = (scaleOk && std::isfinite(scale)) ? scale : 1.0;
+            bool addOk = false;
+            const double add = addItem ? addItem->text().trimmed().toDouble(&addOk) : 0.0;
+            field.add = (addOk && std::isfinite(add)) ? add : 0.0;
+            protocolTemplate->textFields.append(field);
+        }
+    }
+}
+
+void ProtocolTemplateWindow::updateFormatModeUi()
+{
+    const bool isText = m_formatSegment && AppProtocol::frameFormatFromKey(m_formatSegment->currentItem()) ==
+                                               AppProtocol::FrameFormat::Text;
+    if (m_formatStack) {
+        m_formatStack->setCurrentIndex(isText ? 1 : 0);
+    }
+    if (m_sampleHeading) {
+        m_sampleHeading->setText(isText ? AppI18n::text("样例帧文本") : AppI18n::text("样例帧 HEX"));
+    }
+    if (m_sampleEdit) {
+        m_sampleEdit->setPlaceholderText(
+            isText ? AppI18n::text("自动样例随配置更新；粘贴文本帧后保留，清空可恢复自动生成")
+                   : AppI18n::text("自动样例随配置更新；粘贴 HEX 后保留，清空可恢复自动生成"));
+    }
+    if (m_binaryFieldBar) {
+        m_binaryFieldBar->setVisible(!isText);
+    }
+    if (m_positionHint) {
+        m_positionHint->setVisible(!isText);
+    }
+    if (m_textRemoveFieldButton && m_textFieldsTable) {
+        m_textRemoveFieldButton->setEnabled(m_textFieldsTable->rowCount() > 0);
+    }
+    if (m_textAddFieldButton && m_textFieldsTable) {
+        m_textAddFieldButton->setEnabled(m_textFieldsTable->rowCount() < AppPlot::MaximumChannels);
+    }
+}
+
+void ProtocolTemplateWindow::onTextConfigEdited(bool formatSwitched)
+{
+    if (m_syncingTextUi) {
+        return;
+    }
+    QScopedValueRollback<bool> editGuard(m_inTextConfigEdit, true);
+    const AppProtocol::FrameFormat previousFormat = m_protocolTemplate.format;
+    applyTextFieldsToTemplate(&m_protocolTemplate);
+    const bool formatChanged = formatSwitched && (previousFormat != m_protocolTemplate.format);
+    updateFormatModeUi();
+    if (formatChanged) {
+        m_generatedSample = true;
+    }
+    emit textConfigChanged();
+    if (m_generatedSample) {
+        generateMatchingSample();
+    } else {
+        updatePreview();
+    }
+}
+
+void ProtocolTemplateWindow::addTextFieldRow(const AppProtocol::TextField &field)
+{
+    if (!m_textFieldsTable) {
+        return;
+    }
+    const int row = m_textFieldsTable->rowCount();
+    m_textFieldsTable->insertRow(row);
+    m_textFieldsTable->setItem(row, 0, new QTableWidgetItem(field.name));
+    m_textFieldsTable->setItem(row, 1, new QTableWidgetItem(QString::number(field.column)));
+    m_textFieldsTable->setItem(row, 2, new QTableWidgetItem(QString::number(field.scale, 'g', 12)));
+    m_textFieldsTable->setItem(row, 3, new QTableWidgetItem(QString::number(field.add, 'g', 12)));
+}
+
+void ProtocolTemplateWindow::addDefaultTextField()
+{
+    if (!m_textFieldsTable || m_textFieldsTable->rowCount() >= AppPlot::MaximumChannels) {
+        return;
+    }
+    QSet<int> usedColumns;
+    bool addrOk = false;
+    const int addrCol = m_textAddressColumnEdit ? m_textAddressColumnEdit->text().trimmed().toInt(&addrOk) : -1;
+    if (addrOk && addrCol >= 0) {
+        usedColumns.insert(addrCol);
+    }
+    for (int row = 0; row < m_textFieldsTable->rowCount(); ++row) {
+        bool ok = false;
+        const int col = m_textFieldsTable->item(row, 1)->text().trimmed().toInt(&ok);
+        if (ok && col >= 0) {
+            usedColumns.insert(col);
+        }
+    }
+    int nextColumn = 0;
+    while (usedColumns.contains(nextColumn)) {
+        ++nextColumn;
+    }
+    AppProtocol::TextField field;
+    field.name = QStringLiteral("field_%1").arg(m_textFieldsTable->rowCount() + 1);
+    field.column = nextColumn;
+    field.scale = 1.0;
+    field.add = 0.0;
+    {
+        const QSignalBlocker blocker(m_textFieldsTable);
+        addTextFieldRow(field);
+    }
+    m_textFieldsTable->selectRow(m_textFieldsTable->rowCount() - 1);
+    onTextConfigEdited(false);
+}
+
+void ProtocolTemplateWindow::removeSelectedTextFields()
+{
+    if (!m_textFieldsTable || m_textFieldsTable->rowCount() == 0) {
+        return;
+    }
+    QModelIndexList rows = m_textFieldsTable->selectionModel()->selectedRows();
+    {
+        const QSignalBlocker blocker(m_textFieldsTable);
+        if (!rows.isEmpty()) {
+            std::sort(rows.begin(), rows.end(),
+                      [](const QModelIndex &left, const QModelIndex &right) { return left.row() > right.row(); });
+            for (const QModelIndex &index : rows) {
+                m_textFieldsTable->removeRow(index.row());
+            }
+        } else if (m_textFieldsTable->currentRow() >= 0) {
+            m_textFieldsTable->removeRow(m_textFieldsTable->currentRow());
+        } else {
+            m_textFieldsTable->removeRow(m_textFieldsTable->rowCount() - 1);
+        }
+    }
+    onTextConfigEdited(false);
 }
 
 void ProtocolTemplateWindow::setProtocolTemplate(const AppProtocol::ProtocolTemplate &protocolTemplate)
@@ -377,6 +722,10 @@ void ProtocolTemplateWindow::setProtocolTemplate(const AppProtocol::ProtocolTemp
     if (m_internalPayloadEditor)
         m_payloadEditor->setProtocolTemplate(protocolTemplate);
     m_payloadEditor->setPayloadOffset(protocolTemplate.payloadOffset);
+    if (!m_inTextConfigEdit)
+        syncTextFieldsFromTemplate(protocolTemplate);
+    else
+        updateFormatModeUi();
     if (changedName && !isVisible()) {
         m_selectedKind = protocolTemplate.payloadFields.isEmpty() ? QStringLiteral("header") : QStringLiteral("field");
         m_selectedField = protocolTemplate.payloadFields.isEmpty() ? -1 : 0;
@@ -464,7 +813,10 @@ void ProtocolTemplateWindow::generateMatchingSample()
     m_generatedSample = true;
     const auto frame = AppProtocol::exampleFrame(m_protocolTemplate);
     const QSignalBlocker blocker(m_sampleEdit);
-    m_sampleEdit->setPlainText(bytesToHex(frame));
+    if (m_protocolTemplate.format == AppProtocol::FrameFormat::Text)
+        m_sampleEdit->setPlainText(QString::fromUtf8(frame));
+    else
+        m_sampleEdit->setPlainText(bytesToHex(frame));
     updatePreview();
 }
 void ProtocolTemplateWindow::refreshGeneratedSample()
@@ -504,7 +856,13 @@ void ProtocolTemplateWindow::updatePreview()
 {
     if (m_refreshing)
         return;
+    if (m_protocolTemplate.format == AppProtocol::FrameFormat::Text) {
+        updateTextPreview();
+        return;
+    }
     m_refreshing = true;
+    m_resultModel->setHorizontalHeaderLabels({AppI18n::text("字段"), AppI18n::text("类型"), AppI18n::text("整帧字节"),
+                                              QStringLiteral("HEX"), AppI18n::text("解析值"), AppI18n::text("状态")});
     for (auto *button : m_addFieldButtons)
         button->setEnabled(m_protocolTemplate.payloadFields.size() < AppPlot::MaximumChannels);
     const auto sample = parseHexPayload(m_sampleEdit->toPlainText());
@@ -771,4 +1129,240 @@ void ProtocolTemplateWindow::updatePreview()
     const int viewportMargins = m_structureView->height() - m_structureView->viewport()->height();
     m_structureView->setFixedHeight(qBound(88, documentHeight + viewportMargins, 240));
     m_refreshing = false;
+}
+
+void ProtocolTemplateWindow::updateTextPreview()
+{
+    QScopedValueRollback<bool> refreshingGuard(m_refreshing, true);
+    m_resultModel->setHorizontalHeaderLabels({AppI18n::text("字段"), AppI18n::text("类型"), AppI18n::text("列号"),
+                                              AppI18n::text("原文"), AppI18n::text("解析值"), AppI18n::text("状态")});
+
+    const QString configurationError = m_configurationError.isEmpty()
+                                           ? AppProtocol::payloadConfigurationError(m_protocolTemplate)
+                                           : m_configurationError;
+    m_createPlotButton->setEnabled(configurationError.isEmpty() && !m_protocolTemplate.textFields.isEmpty());
+    if (!configurationError.isEmpty()) {
+        m_resultModel->setRowCount(0);
+        m_validationLabel->setText(configurationError);
+        m_validationLabel->setTextColor(QColor(180, 62, 35), QColor(255, 150, 126));
+        m_parseStatusLabel->setText(configurationError);
+        m_structureView->clear();
+        m_structureView->setFixedHeight(88);
+        return;
+    }
+
+    QString sampleText = m_sampleEdit->toPlainText();
+    if (sampleText.trimmed().isEmpty()) {
+        m_resultModel->setRowCount(0);
+        const QString error = AppI18n::text("请输入文本帧样例或清空以自动生成");
+        m_validationLabel->setText(error);
+        m_validationLabel->setTextColor(QColor(180, 62, 35), QColor(255, 150, 126));
+        m_parseStatusLabel->setText(error);
+        m_structureView->clear();
+        m_structureView->setFixedHeight(88);
+        return;
+    }
+    if (m_protocolTemplate.textTerminator == QStringLiteral("\r\n")) {
+        sampleText.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        sampleText.replace(QLatin1Char('\n'), QStringLiteral("\r\n"));
+    } else if (m_protocolTemplate.textTerminator == QStringLiteral("\r")) {
+        sampleText.replace(QLatin1Char('\n'), QLatin1Char('\r'));
+    }
+    const QByteArray frame = sampleText.toUtf8();
+    const auto result = AppProtocol::parseFrame(frame, m_protocolTemplate);
+    const bool valid = result.ok && (!result.checksumChecked || result.checksumValid);
+    const QString address = valid ? AppProtocol::extractTextAddress(frame, m_protocolTemplate) : QString();
+    const AppPlot::PlotSample values =
+        valid ? AppProtocol::extractTextFieldSamples(m_protocolTemplate, result.payload) : AppPlot::PlotSample();
+    const QString delimiter =
+        m_protocolTemplate.textDelimiter.isEmpty() ? QStringLiteral(",") : m_protocolTemplate.textDelimiter;
+    const QString payloadText = QString::fromUtf8(result.payload);
+    const QStringList tokens = payloadText.isEmpty() ? QStringList() : payloadText.split(delimiter, Qt::KeepEmptyParts);
+
+    bool allFieldsResolved = valid;
+    for (const auto &field : m_protocolTemplate.textFields) {
+        const auto it =
+            std::find_if(values.cbegin(), values.cend(), [&field](const auto &v) { return v.name == field.name; });
+        if (it == values.cend() || !std::isfinite(it->value)) {
+            allFieldsResolved = false;
+            break;
+        }
+    }
+    QString validation;
+    if (!valid) {
+        validation = result.ok ? AppI18n::text("样例校验失败，请检查校验设置或重新生成样例。") : result.errorMessage;
+    } else if (!allFieldsResolved) {
+        validation = AppI18n::text("样例列数或数值不完整，请检查列号设置。");
+    } else {
+        validation = AppI18n::text("样例解析通过 · %1 列 · %2 个数据字段")
+                         .arg(tokens.size())
+                         .arg(m_protocolTemplate.textFields.size());
+    }
+    m_validationLabel->setText(validation);
+    m_validationLabel->setTextColor(allFieldsResolved ? QColor(33, 117, 66) : QColor(180, 62, 35),
+                                    allFieldsResolved ? QColor(128, 217, 162) : QColor(255, 150, 126));
+    m_parseStatusLabel->setText(
+        result.ok ? (!result.summary.isEmpty()
+                         ? result.summary
+                         : AppI18n::text("整帧 %1 B · %2")
+                               .arg(result.frameLength)
+                               .arg(result.checksumChecked
+                                        ? (result.checksumValid ? AppI18n::text("校验正确") : AppI18n::text("校验错误"))
+                                        : AppI18n::text("无校验")))
+                  : result.errorMessage);
+
+    struct TextResultRow
+    {
+        QString kind, name, type, columnText, raw, value, status;
+        int field = -1;
+        bool warning = false;
+    };
+    QVector<TextResultRow> rows;
+    if (!m_protocolTemplate.textPrefix.isEmpty()) {
+        TextResultRow row;
+        row.kind = QStringLiteral("header");
+        row.name = AppI18n::text("前缀");
+        row.type = AppI18n::text("文本");
+        row.columnText = QStringLiteral("—");
+        row.raw = m_protocolTemplate.textPrefix;
+        row.value = AppI18n::text("固定前缀");
+        row.warning = !frame.startsWith(m_protocolTemplate.textPrefix.toUtf8());
+        row.status = row.warning ? AppI18n::text("不匹配") : AppI18n::text("已识别");
+        rows.append(row);
+    }
+    if (m_protocolTemplate.textAddressColumn >= 0) {
+        TextResultRow row;
+        row.kind = QStringLiteral("address");
+        row.name = AppI18n::text("设备地址");
+        row.type = AppI18n::text("地址");
+        row.columnText = QString::number(m_protocolTemplate.textAddressColumn);
+        row.raw = m_protocolTemplate.textAddressColumn < tokens.size()
+                      ? tokens.at(m_protocolTemplate.textAddressColumn).trimmed()
+                      : QString();
+        row.value = address;
+        row.warning = !valid || address.isEmpty();
+        row.status = row.warning ? AppI18n::text("列不足") : AppI18n::text("已识别");
+        rows.append(row);
+    }
+    for (int index = 0; index < m_protocolTemplate.textFields.size(); ++index) {
+        const auto &field = m_protocolTemplate.textFields.at(index);
+        TextResultRow row;
+        row.kind = QStringLiteral("field");
+        row.field = index;
+        row.name = field.name;
+        row.type = QStringLiteral("Text");
+        row.columnText = QString::number(field.column);
+        row.raw = field.column >= 0 && field.column < tokens.size() ? tokens.at(field.column).trimmed() : QString();
+        const auto value =
+            std::find_if(values.cbegin(), values.cend(), [&field](const auto &v) { return v.name == field.name; });
+        if (!valid) {
+            row.value = AppI18n::text("无法解析");
+            row.status = AppI18n::text("帧无效");
+            row.warning = true;
+        } else if (field.column < 0 || field.column >= tokens.size()) {
+            row.value = AppI18n::text("无法解析");
+            row.status = AppI18n::text("列不足");
+            row.warning = true;
+        } else if (value == values.cend() || !std::isfinite(value->value)) {
+            row.value = AppI18n::text("无法解析");
+            row.status = AppI18n::text("数值无效");
+            row.warning = true;
+        } else {
+            row.value = QString::number(value->value, 'g', 12);
+            row.status = AppI18n::text("已解析");
+        }
+        rows.append(row);
+    }
+    if (!m_protocolTemplate.textChecksumMode.isEmpty() &&
+        m_protocolTemplate.textChecksumMode != QLatin1String("none")) {
+        TextResultRow row;
+        row.kind = QStringLiteral("checksum");
+        row.name = AppI18n::text("校验");
+        row.type = m_protocolTemplate.textChecksumMode;
+        row.columnText = QStringLiteral("—");
+        row.raw = QString::fromUtf8(result.checksum);
+        row.value = result.checksumChecked ? (result.checksumValid ? AppI18n::text("正确") : AppI18n::text("错误"))
+                                           : AppI18n::text("无法解析");
+        row.warning = !result.checksumChecked || !result.checksumValid;
+        row.status = row.warning ? AppI18n::text("校验错误") : AppI18n::text("已校验");
+        rows.append(row);
+    }
+
+    m_resultModel->setRowCount(rows.size());
+    for (int index = 0; index < rows.size(); ++index) {
+        const auto &row = rows.at(index);
+        const QStringList texts{row.name, row.type, row.columnText, row.raw, row.value, row.status};
+        for (int column = 0; column < texts.size(); ++column) {
+            auto *item = m_resultModel->item(index, column);
+            if (!item) {
+                item = new QStandardItem;
+                m_resultModel->setItem(index, column, item);
+            }
+            item->setText(texts.at(column));
+            item->setToolTip(texts.at(column));
+            item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+            item->setData(QVariant(), Qt::ForegroundRole);
+            if (column == 2 || column == 3) {
+                QFont mono = AppFontPreferences::inputMonospaceFont();
+                mono.setPixelSize(13);
+                item->setFont(mono);
+            }
+        }
+        auto *firstItem = m_resultModel->item(index, 0);
+        firstItem->setData(row.kind, Qt::UserRole);
+        firstItem->setData(row.field, Qt::UserRole + 1);
+        const QColor color(rowColor(row.kind, row.field));
+        QPixmap swatch(12, 12);
+        swatch.fill(color);
+        firstItem->setIcon(QIcon(swatch));
+        m_resultModel->item(index, 3)->setBackground(color);
+        m_resultModel->item(index, 3)->setForeground(QColor(QStringLiteral("#243740")));
+        if (row.warning) {
+            m_resultModel->item(index, 5)->setForeground(
+                FluentQt::ThemeManager::instance()->effectiveTheme() == FluentQt::Theme::Dark ? QColor(255, 150, 126)
+                                                                                              : QColor(180, 62, 35));
+        }
+    }
+
+    QFont labelFont = font();
+    labelFont.setPixelSize(12);
+    QString html = QStringLiteral("<table cellspacing='3' cellpadding='5'><tr>");
+    QString valueRow = QStringLiteral("<tr>");
+    auto addCell = [&](const QString &label, const QString &token, const QString &bg) {
+        html += QStringLiteral(
+                    "<td align='center' bgcolor='%1' style=\"color:#243740;font-family:'%2';font-size:12px;\">%3</td>")
+                    .arg(bg, labelFont.family().toHtmlEscaped(), label.toHtmlEscaped());
+        valueRow += QStringLiteral("<td align='center' bgcolor='%1' style='color:#243740;'><b>%2</b></td>")
+                        .arg(bg, token.toHtmlEscaped());
+    };
+    if (!m_protocolTemplate.textPrefix.isEmpty()) {
+        addCell(AppI18n::text("前缀"), m_protocolTemplate.textPrefix, rowColor(QStringLiteral("header"), -1));
+    }
+    for (int col = 0; col < tokens.size(); ++col) {
+        QString label = AppI18n::text("列 %1").arg(col);
+        QString bg = QStringLiteral("#eeeeee");
+        if (col == m_protocolTemplate.textAddressColumn) {
+            label = QStringLiteral("%1 (%2)").arg(AppI18n::text("地址")).arg(col);
+            bg = rowColor(QStringLiteral("address"), -1);
+        } else {
+            for (int f = 0; f < m_protocolTemplate.textFields.size(); ++f) {
+                if (m_protocolTemplate.textFields.at(f).column == col) {
+                    label = QStringLiteral("%1 (%2)").arg(m_protocolTemplate.textFields.at(f).name).arg(col);
+                    bg = rowColor(QStringLiteral("field"), f);
+                    break;
+                }
+            }
+        }
+        addCell(label, tokens.at(col).trimmed(), bg);
+    }
+    if (!m_protocolTemplate.textChecksumMode.isEmpty() &&
+        m_protocolTemplate.textChecksumMode != QLatin1String("none") && !result.checksum.isEmpty()) {
+        addCell(AppI18n::text("校验"), QStringLiteral("*") + QString::fromUtf8(result.checksum),
+                rowColor(QStringLiteral("checksum"), -1));
+    }
+    html += QStringLiteral("</tr>") + valueRow + QStringLiteral("</tr></table>");
+    m_structureView->setHtml(html);
+    const int documentHeight = int(std::ceil(m_structureView->document()->size().height()));
+    const int viewportMargins = m_structureView->height() - m_structureView->viewport()->height();
+    m_structureView->setFixedHeight(qBound(88, documentHeight + viewportMargins, 240));
 }

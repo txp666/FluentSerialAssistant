@@ -60,27 +60,94 @@ QWidget *WorkbenchPage::createConnectionSection()
     m_flowControlCombo->setCurrentIndex(0);
     addFormRow(root, AppI18n::text("流控"), m_flowControlCombo);
 
-    root->addWidget(createCheckRow({QStringLiteral("RTS"), QStringLiteral("DTR"), AppI18n::text("启动连接")},
-                                   {&m_rtsCheck, &m_dtrCheck, &m_autoOpenCheck}, section));
+    auto *connectionOptions = new QWidget(section);
+    auto *connectionOptionsGrid = new QGridLayout(connectionOptions);
+    connectionOptionsGrid->setContentsMargins(0, 0, 0, 0);
+    connectionOptionsGrid->setHorizontalSpacing(12);
+    connectionOptionsGrid->setVerticalSpacing(6);
+    connectionOptionsGrid->setColumnStretch(0, 1);
+    connectionOptionsGrid->setColumnStretch(1, 1);
+    m_rtsCheck = new CheckBox(QStringLiteral("RTS"), connectionOptions);
+    m_dtrCheck = new CheckBox(QStringLiteral("DTR"), connectionOptions);
+    m_autoOpenCheck = new CheckBox(AppI18n::text("启动连接"), connectionOptions);
+    m_autoReconnectCheck = new CheckBox(AppI18n::text("自动重连"), connectionOptions);
+    for (CheckBox *check : {m_rtsCheck, m_dtrCheck, m_autoOpenCheck, m_autoReconnectCheck}) {
+        check->setMinimumWidth(0);
+        check->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    connectionOptionsGrid->addWidget(m_rtsCheck, 0, 0);
+    connectionOptionsGrid->addWidget(m_dtrCheck, 0, 1);
+    connectionOptionsGrid->addWidget(m_autoOpenCheck, 1, 0);
+    connectionOptionsGrid->addWidget(m_autoReconnectCheck, 1, 1);
+    root->addWidget(connectionOptions);
 
     m_connectButton = new PrimaryPushButton(icon(FluentIcon::Connect), AppI18n::text("连接"), section);
     root->addWidget(m_connectButton);
 
+    connect(m_portCombo, &ComboBox::currentIndexChanged, this, [this](int) {
+        const QString currentPort = m_portCombo->currentData().toString();
+        if (!currentPort.isEmpty()) {
+            m_missingPortName.clear();
+            m_savedPortVendorId = -1;
+            m_savedPortProductId = -1;
+            m_savedPortSerialNumber.clear();
+            for (const SerialPortDescriptor &descriptor : m_ports) {
+                if (descriptor.portName == currentPort) {
+                    if (descriptor.hasVendorIdentifier && descriptor.hasProductIdentifier) {
+                        m_savedPortVendorId = static_cast<int>(descriptor.vendorIdentifier);
+                        m_savedPortProductId = static_cast<int>(descriptor.productIdentifier);
+                    }
+                    m_savedPortSerialNumber = descriptor.serialNumber;
+                    break;
+                }
+            }
+        }
+        updatePortComboToolTip();
+        emit sessionSummaryChanged();
+    });
+    connect(m_flowControlCombo, &ComboBox::currentIndexChanged, this, [this](int) {
+        if (m_rtsCheck) {
+            m_rtsCheck->setEnabled(flowControlFromData(m_flowControlCombo->currentData()) !=
+                                   QSerialPort::HardwareControl);
+        }
+    });
     connect(m_refreshButton, &ToolButton::clicked, this, &WorkbenchPage::refreshPorts);
     connect(m_connectButton, &PrimaryPushButton::clicked, this, &WorkbenchPage::onConnectClicked);
     connect(m_rtsCheck, &CheckBox::toggled, this, [this](bool checked) {
+        AppSettings().setValue(QStringLiteral("serial/rts"), checked);
         if (m_serial.isOpen()) {
-            m_serial.setRequestToSend(checked);
+            if (!m_serial.setRequestToSend(checked)) {
+                const QSignalBlocker blocker(m_rtsCheck);
+                m_rtsCheck->setChecked(!checked);
+                AppSettings().setValue(QStringLiteral("serial/rts"), !checked);
+                return;
+            }
+            m_lastConfig.requestToSend = checked;
         }
     });
     connect(m_dtrCheck, &CheckBox::toggled, this, [this](bool checked) {
+        AppSettings().setValue(QStringLiteral("serial/dtr"), checked);
         if (m_serial.isOpen()) {
-            m_serial.setDataTerminalReady(checked);
+            if (!m_serial.setDataTerminalReady(checked)) {
+                const QSignalBlocker blocker(m_dtrCheck);
+                m_dtrCheck->setChecked(!checked);
+                AppSettings().setValue(QStringLiteral("serial/dtr"), !checked);
+                return;
+            }
+            m_lastConfig.dataTerminalReady = checked;
         }
     });
     connect(m_autoOpenCheck, &CheckBox::toggled, this, [](bool checked) {
         AppSettings settings;
         settings.setValue(QStringLiteral("serial/autoOpen"), checked);
+    });
+    connect(m_autoReconnectCheck, &CheckBox::toggled, this, [this](bool checked) {
+        AppSettings settings;
+        settings.setValue(QStringLiteral("serial/autoReconnect"), checked);
+        if (!checked && m_reconnectTimer.isActive()) {
+            m_reconnectTimer.stop();
+            emit sessionSummaryChanged();
+        }
     });
 
     makeCollapsibleCard(section, QStringLiteral("connection"), true);
@@ -103,6 +170,15 @@ QWidget *WorkbenchPage::createReceiveSettingsSection()
     addEncodingOptions(m_receiveEncodingCombo);
     makeCompactControl(m_receiveEncodingCombo);
     addFormRow(root, AppI18n::text("编码"), m_receiveEncodingCombo);
+
+    m_ansiModeCombo = new ComboBox(section);
+    m_ansiModeCombo->setObjectName(QStringLiteral("receiveAnsiModeCombo"));
+    m_ansiModeCombo->addItem(AppI18n::text("ANSI 彩色"), QIcon(), QStringLiteral("color"));
+    m_ansiModeCombo->addItem(AppI18n::text("仅去转义"), QIcon(), QStringLiteral("strip"));
+    m_ansiModeCombo->addItem(AppI18n::text("显示控制符"), QIcon(), QStringLiteral("raw"));
+    m_ansiModeCombo->setCurrentIndex(0);
+    makeCompactControl(m_ansiModeCombo);
+    addFormRow(root, AppI18n::text("终端转义"), m_ansiModeCombo);
 
     auto *receiveOptions = new QWidget(section);
     auto *receiveOptionsGrid = new QGridLayout(receiveOptions);
@@ -201,6 +277,11 @@ QWidget *WorkbenchPage::createReceiveSettingsSection()
         AppSettings settings;
         settings.setValue(QStringLiteral("receive/encoding"), receiveEncodingKey());
     });
+    connect(m_ansiModeCombo, &ComboBox::currentIndexChanged, this, [this](int) {
+        AppSettings settings;
+        settings.setValue(QStringLiteral("receive/ansiMode"), AppAnsi::modeKey(currentAnsiMode()));
+        renderTerminal();
+    });
     connect(m_frameModeCombo, &ComboBox::currentIndexChanged, this, [this](int) {
         flushRxFrameBuffer();
         AppSettings settings;
@@ -229,7 +310,7 @@ QWidget *WorkbenchPage::createReceiveSettingsSection()
     connect(m_autoLogMaxSizeEdit, &LineEdit::textChanged, this, [this](const QString &) {
         AppSettings settings;
         settings.setValue(QStringLiteral("log/maxFileSizeMb"), numberEditValue(m_autoLogMaxSizeEdit, 16, 1, 4096));
-        if (m_autoLogFile.isOpen() && m_autoLogCurrentSize >= autoLogMaxFileBytes()) {
+        if (m_autoLogWriter.isOpen() && m_autoLogCurrentSize >= autoLogMaxFileBytes()) {
             resetAutoLogSession();
         }
         updateAutoLogStatus();
@@ -251,10 +332,22 @@ QWidget *WorkbenchPage::createReceiveSettingsSection()
         renderTerminal();
     });
     connect(m_pauseCheck, &CheckBox::toggled, this, [this](bool checked) {
-        updateTerminalFollowButton();
-        if (!checked) {
+        if (checked) {
+            m_terminalPausedEndRecordId = m_pendingRecordIndexes.isEmpty() ? (m_firstRecordIndex + m_records.size())
+                                                                           : m_pendingRecordIndexes.first();
+            m_terminalDirtyWhilePaused = false;
+            updateTerminalFollowButton();
+            return;
+        }
+        const bool needsFullRender = m_terminalDirtyWhilePaused;
+        m_terminalPausedEndRecordId = -1;
+        m_terminalDirtyWhilePaused = false;
+        if (needsFullRender) {
+            renderTerminal();
+        } else {
             flushPendingLines();
         }
+        updateTerminalFollowButton();
     });
     connect(m_autoFrameBreakCheck, &CheckBox::toggled, this, [this](bool checked) {
         flushRxFrameBuffer();
@@ -309,7 +402,10 @@ QWidget *WorkbenchPage::createProtocolTemplateSection()
 
     m_protocolStatusLabel = new CaptionLabel(AppI18n::text("协议模板未启用"), section);
     AppUi::setMutedTextColor(m_protocolStatusLabel);
-    m_protocolStatusLabel->setWordWrap(true);
+    m_protocolStatusLabel->setWordWrap(false);
+    m_protocolStatusLabel->setMinimumWidth(0);
+    m_protocolStatusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_protocolStatusLabel->setFixedHeight(m_protocolStatusLabel->fontMetrics().height() + 4);
     root->addWidget(m_protocolStatusLabel);
 
     auto *editor = new QWidget;
@@ -526,6 +622,9 @@ QWidget *WorkbenchPage::createProtocolTemplateSection()
     };
     connect(m_protocolTemplateCombo, &ComboBox::currentIndexChanged, this, &WorkbenchPage::applyProtocolTemplate);
     connect(m_protocolEnabledCheck, &CheckBox::toggled, this, [this](bool) {
+        m_rxProtocolLabelBuffer.clear();
+        m_protocolParsedFrameCount = 0;
+        m_protocolErrorFrameCount = 0;
         AppSettings settings;
         settings.setValue(QStringLiteral("protocolTemplate/enabled"), m_protocolEnabledCheck->isChecked());
         updateProtocolTemplateActionState();
@@ -537,6 +636,7 @@ QWidget *WorkbenchPage::createProtocolTemplateSection()
         }
     });
     connect(m_protocolPayloadEditor, &ProtocolPayloadEditor::changed, this, markDirty);
+    connect(m_protocolTemplateWindow, &ProtocolTemplateWindow::textConfigChanged, this, markDirty);
     connect(m_protocolNameEdit, &LineEdit::textChanged, this, markDirty);
     connect(m_protocolHeaderEdit, &LineEdit::textChanged, this, markDirty);
     connect(m_protocolTrailerEdit, &LineEdit::textChanged, this, markDirty);
@@ -592,6 +692,8 @@ QWidget *WorkbenchPage::createSendSettingsSection()
     m_checksumAppendCheck = new CheckBox(AppI18n::text("自动追加"), section);
     m_checksumAppendCheck->setMinimumWidth(0);
     m_checksumAppendCheck->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    AppUi::setFluentToolTip(m_checksumAppendCheck,
+                            AppI18n::text("仅对主发送区手动与定时发送生效；常用包、宏、自动应答与脚本按原内容发送"));
     addFormRow(root, AppI18n::text("字节序"), m_checksumByteOrderCombo, m_checksumAppendCheck);
 
     // Bytes skipped at the end follow the checksum, and the line ending
@@ -634,8 +736,7 @@ QWidget *WorkbenchPage::createSendSettingsSection()
     m_hexSendCheck = new CheckBox(AppI18n::text("HEX 发送"), sendOptions);
     m_showTxCheck = new CheckBox(AppI18n::text("显示发送字符串"), sendOptions);
     m_loopCheck = new CheckBox(AppI18n::text("定时发送"), sendOptions);
-    m_autoReconnectCheck = new CheckBox(AppI18n::text("自动重连"), sendOptions);
-    for (CheckBox *check : {m_hexSendCheck, m_showTxCheck, m_loopCheck, m_autoReconnectCheck}) {
+    for (CheckBox *check : {m_hexSendCheck, m_showTxCheck, m_loopCheck}) {
         check->setMinimumWidth(0);
         check->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
@@ -645,7 +746,6 @@ QWidget *WorkbenchPage::createSendSettingsSection()
     sendOptionsGrid->addWidget(m_showTxCheck, 0, 1);
     sendOptionsGrid->addWidget(m_txColorButton, 0, 2);
     sendOptionsGrid->addWidget(m_loopCheck, 1, 0);
-    sendOptionsGrid->addWidget(m_autoReconnectCheck, 1, 1);
     root->addWidget(sendOptions);
 
     m_historyCombo = new ComboBox(section);
@@ -701,10 +801,6 @@ QWidget *WorkbenchPage::createSendSettingsSection()
         renderTerminal();
     });
     connect(m_loopCheck, &CheckBox::toggled, this, &WorkbenchPage::onLoopChanged);
-    connect(m_autoReconnectCheck, &CheckBox::toggled, this, [](bool checked) {
-        AppSettings settings;
-        settings.setValue(QStringLiteral("serial/autoReconnect"), checked);
-    });
     connect(m_loopIntervalEdit, &LineEdit::textChanged, this, [this](const QString &) {
         if (m_loopTimer.isActive()) {
             m_loopTimer.start(numberEditValue(m_loopIntervalEdit, 1000, 10, 600000));
@@ -901,8 +997,6 @@ QWidget *WorkbenchPage::createMacroSection()
         button->setIconSize(QSize(16, 16));
     }
     m_macroSaveButton = new PushButton(icon(FluentIcon::Save), AppI18n::text("保存"), section);
-    m_macroLoadButton = new PushButton(icon(FluentIcon::Edit), AppI18n::text("填入"), section);
-    m_macroDeleteButton = new PushButton(icon(FluentIcon::Delete), AppI18n::text("删除"), section);
     setButtonRowControlPolicy(m_macroSaveButton);
     stepRow->addWidget(m_macroUpButton);
     stepRow->addWidget(m_macroDownButton);
@@ -911,9 +1005,15 @@ QWidget *WorkbenchPage::createMacroSection()
 
     auto *editRow = new QHBoxLayout;
     editRow->setSpacing(8);
-    setButtonRowControlPolicy(m_macroLoadButton);
+    m_macroNewButton = new PushButton(icon(FluentIcon::Add), AppI18n::text("新建"), section);
+    m_macroCopyButton = new PushButton(icon(FluentIcon::Copy), AppI18n::text("复制"), section);
+    AppUi::setFluentToolTip(m_macroCopyButton, AppI18n::text("以选中的步骤为模板新建"));
+    m_macroDeleteButton = new PushButton(icon(FluentIcon::Delete), AppI18n::text("删除"), section);
+    setButtonRowControlPolicy(m_macroNewButton);
+    setButtonRowControlPolicy(m_macroCopyButton);
     setButtonRowControlPolicy(m_macroDeleteButton);
-    editRow->addWidget(m_macroLoadButton);
+    editRow->addWidget(m_macroNewButton);
+    editRow->addWidget(m_macroCopyButton);
     editRow->addWidget(m_macroDeleteButton);
     root->addLayout(editRow);
 
@@ -946,7 +1046,8 @@ QWidget *WorkbenchPage::createMacroSection()
         updateMacroActionState();
     });
     connect(m_macroSaveButton, &PushButton::clicked, this, &WorkbenchPage::saveCurrentMacroStep);
-    connect(m_macroLoadButton, &PushButton::clicked, this, [this]() { applyMacroStep(m_macroList->currentRow()); });
+    connect(m_macroNewButton, &PushButton::clicked, this, &WorkbenchPage::startNewMacroStep);
+    connect(m_macroCopyButton, &PushButton::clicked, this, &WorkbenchPage::copySelectedMacroStep);
     connect(m_macroDeleteButton, &PushButton::clicked, this, &WorkbenchPage::removeSelectedMacroStep);
     connect(m_macroUpButton, &ToolButton::clicked, this, [this]() { moveSelectedMacroStep(-1); });
     connect(m_macroDownButton, &ToolButton::clicked, this, [this]() { moveSelectedMacroStep(1); });

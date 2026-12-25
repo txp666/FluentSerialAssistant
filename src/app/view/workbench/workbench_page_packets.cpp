@@ -252,6 +252,9 @@ void WorkbenchPage::sendSelectedPackets()
         showWarning(AppI18n::text("无法批量发送"), AppI18n::text("请先连接串口"));
         return;
     }
+    if (rejectIfFileSendActive(AppI18n::text("无法批量发送"))) {
+        return;
+    }
 
     const QList<int> rows = selectedPacketRows();
     if (rows.isEmpty()) {
@@ -296,6 +299,9 @@ void WorkbenchPage::sendPacket(int row)
         showWarning(AppI18n::text("无法发送"), AppI18n::text("请先连接串口"));
         return;
     }
+    if (rejectIfFileSendActive(AppI18n::text("无法发送"))) {
+        return;
+    }
 
     const SendPacket packet = m_sendPackets.at(row);
     if (!packet.enabled) {
@@ -316,14 +322,8 @@ bool WorkbenchPage::sendPacketPayload(const SendPacket &packet)
         showWarning(AppI18n::text("无法发送"), AppI18n::text("常用包内容为空"));
         return false;
     }
-    bool checksumOk = false;
-    const QByteArray output = payloadWithOptionalChecksum(payload, packet.lineEnding, &checksumOk);
-    if (!checksumOk) {
-        return false;
-    }
-
     QString error;
-    if (!m_serial.writeData(output, &error)) {
+    if (!m_serial.writeData(payload, &error)) {
         showError(AppI18n::text("发送失败"), error);
         return false;
     }
@@ -333,7 +333,7 @@ bool WorkbenchPage::sendPacketPayload(const SendPacket &packet)
     historyItem.payload = packet.payload;
     historyItem.lineEnding = packet.lineEnding;
     addSendHistory(historyItem);
-    appendRecord(RecordDirection::Tx, output);
+    appendRecord(RecordDirection::Tx, payload);
     return true;
 }
 
@@ -341,6 +341,9 @@ bool WorkbenchPage::sendCurrentPayload()
 {
     if (!m_serial.isOpen()) {
         showWarning(AppI18n::text("无法发送"), AppI18n::text("请先连接串口"));
+        return false;
+    }
+    if (rejectIfFileSendActive(AppI18n::text("无法发送"))) {
         return false;
     }
 

@@ -56,6 +56,7 @@ class ProtocolAnalysisWindow : public QWidget
     void resetChannels();
     void updateValues();
     void updateStatus();
+    void updatePauseButtonMetrics();
     int channelFor(const QString &templateName, const QString &address, const QString &fieldName);
     void setCurveVisible(int row, bool visible);
     void appendFrame(const QDateTime &timestamp, const QByteArray &frame,

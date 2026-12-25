@@ -1,5 +1,6 @@
 #include "app/core/app_i18n.h"
 #include "app/core/app_settings.h"
+#include "app/core/font_preferences.h"
 #include "app/view/plot_parser_dialog.h"
 #include "app/view/protocol_template_window.h"
 #include "app/view/quick_plot_window.h"
@@ -16,6 +17,7 @@
 #include <QtWidgets/QApplication>
 
 #include <cmath>
+#include <limits>
 
 class WorkbenchQuickPlotTest : public QObject
 {
@@ -494,7 +496,7 @@ class WorkbenchQuickPlotTest : public QObject
         for (int value = 8; value <= 10; ++value) {
             page.handleReceivedData(QByteArray("pressure=") + QByteArray::number(value));
         }
-        QCOMPARE(window->m_rows.first().sample, 1);
+        QCOMPARE(window->m_rows.first().sample, qint64(1));
         window->m_channelScaleSpin->setValue(2);
         QCOMPARE(window->m_plot->points(0), QVector<QPointF>({QPointF(0, 2)}));
         QCOMPARE(window->m_plot->points(1), QVector<QPointF>({QPointF(1, 8), QPointF(2, 9), QPointF(3, 10)}));
@@ -716,7 +718,7 @@ class WorkbenchQuickPlotTest : public QObject
             page.handleReceivedData(QByteArray::number(value));
         }
         QCOMPARE(window->m_rows.size(), 50);
-        QCOMPARE(window->m_rows.first().sample, 30);
+        QCOMPARE(window->m_rows.first().sample, qint64(30));
         QCOMPARE(window->m_rows.last().values.first(), 79.0);
 
         // A capacity of 0 keeps every sample in the plot, so the export keeps them too.
@@ -901,6 +903,98 @@ class WorkbenchQuickPlotTest : public QObject
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(!window);
         QVERIFY(page.m_quickPlotWindows.isEmpty());
+    }
+
+    void statusUpdateThrottlesRapidSamplesAndSupports64BitSampleIndex()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        auto *window = page.createQuickPlotWindow({});
+        QVERIFY(window);
+        QVERIFY(window->m_statusTimer);
+
+        // First sample updates status immediately (leading edge) and starts the 50 ms cooldown.
+        page.handleReceivedData(QByteArray("1"));
+        const QString firstStatus = AppI18n::text("%1 · %2 点 · %3 通道").arg(AppI18n::text("实时")).arg(1).arg(1);
+        QCOMPARE(window->m_statusLabel->text(), firstStatus);
+        QVERIFY(window->m_statusTimer->isActive());
+        QVERIFY(!window->m_statusDirty);
+
+        // Rapid follow-up samples coalesce until the trailing timer tick fires.
+        for (int value = 2; value <= 10; ++value) {
+            page.handleReceivedData(QByteArray::number(value));
+        }
+        QCOMPARE(window->m_rows.size(), 10);
+        QVERIFY(window->m_statusDirty);
+        QCOMPARE(window->m_statusLabel->text(), firstStatus);
+
+        const QString tenthStatus = AppI18n::text("%1 · %2 点 · %3 通道").arg(AppI18n::text("实时")).arg(10).arg(1);
+        QTRY_COMPARE(window->m_statusLabel->text(), tenthStatus);
+        QVERIFY(!window->m_statusDirty);
+
+        // Sample counter uses 64-bit integers and does not overflow past INT_MAX.
+        const qint64 largeSample = static_cast<qint64>(std::numeric_limits<int>::max()) + 5;
+        window->m_nextSample = largeSample;
+        page.handleReceivedData(QByteArray("42"));
+        QCOMPARE(window->m_rows.last().sample, largeSample);
+        QCOMPARE(window->m_nextSample, largeSample + 1);
+        QCOMPARE(window->m_plot->points().last().x(), static_cast<double>(largeSample));
+
+        QString csv;
+        QTextStream out(&csv);
+        window->writeCsv(out);
+        out.flush();
+        QVERIFY(csv.contains(QStringLiteral(",%1,42").arg(largeSample)));
+    }
+
+    void justFloatStreamsAcrossSplitChunks()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        AppPlot::ParserConfig parser;
+        parser.protocol = AppPlot::Protocol::JustFloat;
+        auto *window = page.createQuickPlotWindow(parser);
+        QVERIFY(window);
+
+        const QByteArray frame = QByteArray::fromHex("6666C641000048420000A03F") + AppPlot::justFloatTail();
+        const QDateTime now = QDateTime::currentDateTime();
+        window->appendRecord(now, {}, frame.left(7), true);
+        QVERIFY(window->m_rows.isEmpty());
+        window->appendRecord(now, {}, frame.mid(7), true);
+        QCOMPARE(window->m_rows.size(), 1);
+        QCOMPARE(window->m_channelCount, 3);
+        QVERIFY(qAbs(window->m_rows.first().values.at(0) - 24.8) < 1e-4);
+        QVERIFY(qAbs(window->m_rows.first().values.at(1) - 50.0) < 1e-4);
+        QVERIFY(qAbs(window->m_rows.first().values.at(2) - 1.25) < 1e-4);
+    }
+
+    void lineBufferedReassemblesSplitTextLines()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        AppPlot::ParserConfig parser;
+        parser.protocol = AppPlot::Protocol::KeyValue;
+        parser.lineBuffered = true;
+        auto *window = page.createQuickPlotWindow(parser);
+        QVERIFY(window);
+
+        const QDateTime now = QDateTime::currentDateTime();
+        window->appendRecord(now, QStringLiteral("temperature=25."), QByteArray("temperature=25."), true);
+        QVERIFY(window->m_rows.isEmpty());
+        window->appendRecord(now, QStringLiteral("68\r\n"), QByteArray("68\r\n"), true);
+        QCOMPARE(window->m_rows.size(), 1);
+        QCOMPARE(window->m_channelNames, QVector<QString>({QStringLiteral("temperature")}));
+        QVERIFY(qAbs(window->m_rows.first().values.first() - 25.68) < 1e-9);
+    }
+
+    void channelTableValueColumnUsesMonospaceFont()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        auto *window = page.createQuickPlotWindow({});
+        QVERIFY(window);
+        page.handleReceivedData(QByteArray("42.5"));
+        QCOMPARE(window->m_channelTable->rowCount(), 1);
+        auto *valueItem = window->m_channelTable->item(0, 1);
+        QVERIFY(valueItem);
+        QCOMPARE(valueItem->font().family(), AppFontPreferences::inputMonospaceFont().family());
+        QCOMPARE(valueItem->font().pixelSize(), 13);
     }
 };
 

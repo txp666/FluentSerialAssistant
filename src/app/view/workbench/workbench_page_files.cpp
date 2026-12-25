@@ -98,10 +98,9 @@ void WorkbenchPage::updateAutoLog(bool enabled)
 
 void WorkbenchPage::resetAutoLogSession()
 {
-    if (m_autoLogFile.isOpen()) {
-        m_autoLogFile.close();
+    if (m_autoLogWriter.isOpen()) {
+        m_autoLogWriter.flushAndClose();
     }
-    m_autoLogFile.setFileName(QString());
     m_autoLogSessionStamp.clear();
     m_autoLogFileIndex = 1;
     m_autoLogCurrentSize = 0;
@@ -109,8 +108,8 @@ void WorkbenchPage::resetAutoLogSession()
 
 void WorkbenchPage::closeAutoLog()
 {
-    if (m_autoLogFile.isOpen()) {
-        m_autoLogFile.close();
+    if (m_autoLogWriter.isOpen()) {
+        m_autoLogWriter.flushAndClose();
     }
     updateAutoLogStatus();
 }
@@ -142,13 +141,13 @@ QByteArray WorkbenchPage::serializeLogRecord(const SessionRecord &record, Export
 bool WorkbenchPage::ensureAutoLogFile(ExportFormat format, qint64 nextBytes)
 {
     const qint64 maxBytes = autoLogMaxFileBytes();
-    if (m_autoLogFile.isOpen() && m_autoLogCurrentSize > 0 && m_autoLogCurrentSize + nextBytes > maxBytes) {
-        m_autoLogFile.close();
+    if (m_autoLogWriter.isOpen() && m_autoLogCurrentSize > 0 && m_autoLogCurrentSize + nextBytes > maxBytes) {
+        m_autoLogWriter.flushAndClose();
         ++m_autoLogFileIndex;
         m_autoLogCurrentSize = 0;
     }
 
-    if (m_autoLogFile.isOpen()) {
+    if (m_autoLogWriter.isOpen()) {
         return true;
     }
 
@@ -183,15 +182,13 @@ bool WorkbenchPage::ensureAutoLogFile(ExportFormat format, qint64 nextBytes)
                                  .arg(exportSuffix(format));
     const QString path = folder.filePath(fileName);
 
-    m_autoLogFile.setFileName(path);
-    if (!m_autoLogFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        const QString error = m_autoLogFile.errorString();
+    QString error;
+    if (!m_autoLogWriter.open(path, QIODevice::WriteOnly | QIODevice::Truncate, &error)) {
         const QSignalBlocker blocker(m_autoLogCheck);
         if (m_autoLogCheck) {
             m_autoLogCheck->setChecked(false);
         }
         settings.setValue(QStringLiteral("log/enabled"), false);
-        m_autoLogFile.setFileName(QString());
         showError(AppI18n::text("自动日志失败"), error);
         updateAutoLogStatus();
         return false;
@@ -200,7 +197,7 @@ bool WorkbenchPage::ensureAutoLogFile(ExportFormat format, qint64 nextBytes)
     m_autoLogCurrentSize = 0;
     if (format == ExportFormat::Csv) {
         const QByteArray header("\xEF\xBB\xBFtimestamp,direction,source,length,hex,text\n");
-        m_autoLogFile.write(header);
+        m_autoLogWriter.append(header);
         m_autoLogCurrentSize += header.size();
     }
     updateAutoLogStatus();
@@ -222,18 +219,8 @@ void WorkbenchPage::writeAutoLogRecord(const SessionRecord &record)
         return;
     }
 
-    const qint64 written = m_autoLogFile.write(output);
-    if (written != output.size()) {
-        const QString error = m_autoLogFile.errorString();
-        closeAutoLog();
-        const QSignalBlocker blocker(m_autoLogCheck);
-        m_autoLogCheck->setChecked(false);
-        AppSettings().setValue(QStringLiteral("log/enabled"), false);
-        showError(AppI18n::text("自动日志失败"), error.isEmpty() ? AppI18n::text("写入不完整") : error);
-        return;
-    }
-    m_autoLogFile.flush();
-    m_autoLogCurrentSize += written;
+    m_autoLogWriter.append(output);
+    m_autoLogCurrentSize += output.size();
     updateAutoLogStatus();
 }
 
@@ -249,8 +236,8 @@ void WorkbenchPage::updateAutoLogStatus()
         return;
     }
 
-    if (m_autoLogFile.isOpen()) {
-        const QString path = m_autoLogFile.fileName();
+    if (m_autoLogWriter.isOpen()) {
+        const QString path = m_autoLogWriter.fileName();
         m_autoLogStatusLabel->setText(AppI18n::text("自动日志：%1 · %2 / %3")
                                           .arg(QFileInfo(path).fileName(), formatBytes(m_autoLogCurrentSize),
                                                formatBytes(autoLogMaxFileBytes())));
@@ -273,7 +260,7 @@ void WorkbenchPage::updateReceiveCapture(bool enabled)
         closeReceiveCapture();
         return;
     }
-    if (m_receiveCaptureFile.isOpen()) {
+    if (m_receiveCaptureWriter.isOpen()) {
         return;
     }
 
@@ -282,28 +269,54 @@ void WorkbenchPage::updateReceiveCapture(bool enabled)
     if (!folder.exists() && !folder.mkpath(QStringLiteral("."))) {
         const QSignalBlocker blocker(m_saveReceiveCheck);
         m_saveReceiveCheck->setChecked(false);
+        settings.setValue(QStringLiteral("receive/saveToFile"), false);
         showError(AppI18n::text("接收保存失败"), AppI18n::text("无法创建目录：%1").arg(folderPath));
         return;
     }
 
-    const QString fileName = QStringLiteral("serial_rx_%1.bin")
-                                 .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
-    const QString path = folder.filePath(fileName);
-    m_receiveCaptureFile.setFileName(path);
-    if (!m_receiveCaptureFile.open(QIODevice::WriteOnly | QIODevice::Append)) {
+    QString portName = m_serial.portName();
+    if (portName.isEmpty()) {
+        portName = m_lastConfig.portName;
+    }
+    if (portName.isEmpty()) {
+        portName = QStringLiteral("port");
+    }
+    const QString safePort = safeFileNamePart(portName);
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    QString path = folder.filePath(QStringLiteral("serial_rx_%1_%2.bin").arg(safePort, stamp));
+    for (int suffix = 2; QFileInfo::exists(path); ++suffix) {
+        path = folder.filePath(QStringLiteral("serial_rx_%1_%2_%3.bin").arg(safePort, stamp).arg(suffix));
+    }
+    QString error;
+    if (!m_receiveCaptureWriter.open(path, QIODevice::WriteOnly | QIODevice::Truncate, &error)) {
         const QSignalBlocker blocker(m_saveReceiveCheck);
         m_saveReceiveCheck->setChecked(false);
-        showError(AppI18n::text("接收保存失败"), m_receiveCaptureFile.errorString());
+        settings.setValue(QStringLiteral("receive/saveToFile"), false);
+        showError(AppI18n::text("接收保存失败"), error);
         return;
     }
 
     m_receiveCaptureLabel->setText(AppI18n::text("保存至：%1").arg(path));
 }
 
+void WorkbenchPage::writeReceiveCaptureData(const QByteArray &data)
+{
+    if (!m_saveReceiveCheck || !m_saveReceiveCheck->isChecked() || data.isEmpty()) {
+        return;
+    }
+    if (!m_receiveCaptureWriter.isOpen()) {
+        updateReceiveCapture(true);
+    }
+    if (!m_receiveCaptureWriter.isOpen()) {
+        return;
+    }
+    m_receiveCaptureWriter.append(data);
+}
+
 void WorkbenchPage::closeReceiveCapture()
 {
-    if (m_receiveCaptureFile.isOpen()) {
-        m_receiveCaptureFile.close();
+    if (m_receiveCaptureWriter.isOpen()) {
+        m_receiveCaptureWriter.flushAndClose();
     }
     if (m_receiveCaptureLabel) {
         m_receiveCaptureLabel->setText(m_saveReceiveCheck && m_saveReceiveCheck->isChecked()
@@ -329,6 +342,20 @@ void WorkbenchPage::browseSendFile()
     m_filePathEdit->setText(path);
     m_fileStatusLabel->setText(QStringLiteral("%1 · %2").arg(info.fileName(), formatBytes(info.size())));
     updateFileProgress();
+}
+
+bool WorkbenchPage::rejectIfFileSendActive(const QString &title, QString *error)
+{
+    if (!isFileSendActive()) {
+        return false;
+    }
+    const QString message = AppI18n::text("文件发送进行中，请等待完成或先取消文件发送");
+    if (error) {
+        *error = message;
+    } else {
+        showWarning(title.isEmpty() ? AppI18n::text("无法发送") : title, message);
+    }
+    return true;
 }
 
 void WorkbenchPage::startFileSend()
@@ -363,6 +390,12 @@ void WorkbenchPage::startFileSend()
         return;
     }
 
+    if (m_loopCheck && m_loopCheck->isChecked()) {
+        m_loopCheck->setChecked(false);
+    }
+    m_loopTimer.stop();
+    m_fileSendWaitingForDrain = false;
+
     AppSettings settings;
     settings.setValue(QStringLiteral("fileSend/path"), path);
     settings.setValue(QStringLiteral("fileSend/chunkSize"),
@@ -383,6 +416,7 @@ void WorkbenchPage::cancelFileSend()
         return;
     }
     m_fileSendTimer.stop();
+    m_fileSendWaitingForDrain = false;
     m_fileSendFile.close();
     updateFileSendUi(false);
     updateFileProgress();
@@ -402,9 +436,11 @@ void WorkbenchPage::sendNextFileChunk()
     // Queue the next chunk only after the port has taken the previous one, so
     // progress, cancellation and completion follow what was actually sent.
     if (m_serial.bytesToWrite() > 0) {
+        m_fileSendWaitingForDrain = true;
         m_fileSendTimer.start(FileSendDrainPollMs);
         return;
     }
+    m_fileSendWaitingForDrain = false;
 
     if (m_fileSendFile.atEnd()) {
         const QString name = QFileInfo(m_fileSendFile.fileName()).fileName();
@@ -439,9 +475,8 @@ void WorkbenchPage::sendNextFileChunk()
     appendRecord(RecordDirection::Tx, data);
     updateFileProgress();
 
-    m_fileSendTimer.start(m_fileSendFile.atEnd()
-                              ? 0
-                              : numberEditValue(m_fileIntervalEdit, DefaultFileChunkIntervalMs, 0, 60000));
+    m_fileSendTimer.start(
+        m_fileSendFile.atEnd() ? 0 : numberEditValue(m_fileIntervalEdit, DefaultFileChunkIntervalMs, 0, 60000));
 }
 
 void WorkbenchPage::updateFileSendUi(bool sending)

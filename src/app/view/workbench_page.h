@@ -1,6 +1,8 @@
 #pragma once
 
 #include "app/control/session_control.h"
+#include "app/core/ansi_text_processor.h"
+#include "app/core/async_file_writer.h"
 #include "app/core/checksum_utils.h"
 #include "app/core/modbus_utils.h"
 #include "app/core/protocol_template.h"
@@ -13,6 +15,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QHash>
+#include <QtCore/QJsonObject>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QTimer>
@@ -52,6 +55,14 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
 
     void saveSettings() const;
     void copySessionConfigFrom(const WorkbenchPage &source);
+    QJsonObject sessionConfigToJson() const;
+    void restoreSessionConfigFromJson(const QJsonObject &json, bool allowAutoOpen = false);
+    QString customAlias() const;
+    void setCustomAlias(const QString &alias);
+    QString displayPortSummary() const;
+    bool isReconnecting() const;
+    bool hasActiveTransferOrConnection() const;
+    void setTerminalRecordByteLimit(qint64 bytes);
 
     AppControl::SessionStatus controlStatus() const override;
     bool controlConnect(const SerialPortConfig &config, QString *error) override;
@@ -69,6 +80,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
 
   signals:
     void settingsRequested();
+    void sessionSummaryChanged();
 
   private:
     friend class AutoReplyTest;
@@ -112,6 +124,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
         QDateTime timestamp;
         RecordDirection direction = RecordDirection::Rx;
         QByteArray bytes;
+        QString rawDecodedText;
         QString terminalText;
         QString displayText;
         QString sourceLabel;
@@ -203,6 +216,9 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
 
     void setupSerialSignals();
     void refreshPorts();
+    void updatePortComboToolTip();
+    int findMatchingPortIndex(const QString &portName, int vid, int pid, const QString &sn) const;
+    void selectOfflinePortPlaceholder(const QString &portName);
     void restoreSettings();
     void applyTerminalFont(const QString &family = QString());
     void updateConnectionUi(bool connected);
@@ -238,6 +254,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     QByteArray selectedLineEnding() const;
     QByteArray lineEndingForKey(const QString &key) const;
     QString currentDisplayMode() const;
+    AppAnsi::Mode currentAnsiMode() const;
     QString selectedLineEndingKey() const;
     QString receiveEncodingKey() const;
     QString sendEncodingKey() const;
@@ -308,7 +325,9 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void saveCurrentProtocolTemplate();
     void deleteCurrentProtocolTemplate();
     void insertProtocolTemplateExample();
-    QString protocolParseSourceLabel(const QByteArray &data);
+    void setProtocolStatusText(const QString &text, bool immediate = false);
+    void flushPendingProtocolStatus();
+    QString protocolParseSourceLabel(const QByteArray &data, bool receivedAsStream = false);
     void appendRecord(RecordDirection direction, const QByteArray &data, bool updateStats = true,
                       const QString &sourceLabel = QString(), bool receivedAsStream = false);
     void trimRecords();
@@ -322,7 +341,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     bool appendStreamRecordToTerminal(QTextCursor &cursor, const SessionRecord &record, qint64 recordId,
                                       bool hasPrevious, const TerminalSearchQuery &query);
     void appendStyledTerminalText(QTextCursor &cursor, const SessionRecord &record, const QString &line,
-                                  int contentStart, const TerminalSearchQuery &query);
+                                  int contentStart, const TerminalSearchQuery &query,
+                                  const QVector<AppAnsi::Span> &ansiSpans = {});
     void resetTerminalStream();
     void resetTerminalSearchNavigation();
     void moveTerminalSearchMatch(int direction);
@@ -345,6 +365,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void saveSendPackets() const;
     void updateMacroTable(int selectedRow = -1);
     void updateMacroActionState();
+    void startNewMacroStep();
+    void copySelectedMacroStep();
     void applyMacroStep(int row);
     void saveCurrentMacroStep();
     void removeSelectedMacroStep();
@@ -358,7 +380,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void finishMacroSequence(const QString &message, bool passed);
     QByteArray expectedMacroResponseBytes(const MacroStep &step, bool *ok = nullptr, QString *error = nullptr) const;
     bool macroResponseMatches(const MacroStep &step, const QByteArray &buffer) const;
-    void loadMacroSteps();
+    void loadMacroSteps(bool applySelection = true);
     void saveMacroSteps() const;
     void exportMacroResults();
     void updateScriptActionState();
@@ -386,6 +408,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void removeSelectedAutoReplyRule();
     void moveSelectedAutoReplyRule(int direction);
     void handleAutoReplyReceivedData(const QByteArray &data);
+    int autoReplyMatchEndOffset(const AutoReplyRule &rule, const QByteArray &buffer) const;
     bool autoReplyRuleMatches(const AutoReplyRule &rule, const QByteArray &buffer) const;
     void sendAutoReplyRule(const AutoReplyRule &rule);
     void loadAutoReplyRules();
@@ -405,6 +428,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void reloadSharedList(SharedList list);
     void exportRecords(ExportFormat format);
     void updateReceiveCapture(bool enabled);
+    void writeReceiveCaptureData(const QByteArray &data);
     void closeReceiveCapture();
     void updateAutoLog(bool enabled);
     void resetAutoLogSession();
@@ -421,7 +445,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void refreshDataTableWindow();
     void flushDataTableWindow();
     QVector<DataTableRecord> dataTableRecords() const;
-    DataTableRecord dataTableRecord(int recordIndex, const SessionRecord &record) const;
+    DataTableRecord dataTableRecord(int recordIndex, const SessionRecord &record, bool eagerFormat = true) const;
     void locateRecordInTerminal(qint64 recordId);
     void browseSendFile();
     void startFileSend();
@@ -429,6 +453,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void sendNextFileChunk();
     void updateFileSendUi(bool sending);
     void updateFileProgress();
+    bool isFileSendActive() const { return m_fileSendFile.isOpen(); }
+    bool rejectIfFileSendActive(const QString &title = QString(), QString *error = nullptr);
     void scheduleReconnect();
     void attemptReconnect();
     void onConnectClicked();
@@ -436,14 +462,23 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void setControlsEnabledForConnection(bool connected);
     int maxRecordCount() const;
     static int savedMaxRecordCount();
+    static qint64 savedMaxRecordBytes();
+    static qint64 recordByteSize(const SessionRecord &record);
 
     SerialController m_serial;
     QList<SerialPortDescriptor> m_ports;
+    QString m_customAlias;
+    QString m_missingPortName;
+    int m_savedPortVendorId = -1;
+    int m_savedPortProductId = -1;
+    QString m_savedPortSerialNumber;
     QList<SessionRecord> m_records;
     // Stable table IDs survive removal of old session records.
     qint64 m_firstRecordIndex = 0;
     // Read once: every received record checks it.
     int m_maxRecordCount = savedMaxRecordCount();
+    qint64 m_retainedRecordBytes = 0;
+    qint64 m_maxRecordBytes = savedMaxRecordBytes();
     qint64 m_dataTableNextRecordIndex = 0;
     QList<qint64> m_pendingRecordIndexes;
     QList<SendHistoryItem> m_sendHistory;
@@ -459,10 +494,18 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     int m_terminalStreamBreaks = 0;
     bool m_terminalStreamOpen = false;
     bool m_terminalStreamLastCR = false;
+    AppAnsi::StreamState m_terminalAnsiState;
+    QString m_terminalStreamContentText;
+    QVector<AppAnsi::Span> m_terminalStreamContentSpans;
     AppTerminal::ColorConfig m_terminalColorConfig;
     AppTerminal::ColorMatcher m_terminalColorMatcher;
     SerialPortConfig m_lastConfig;
     QByteArray m_rxFrameBuffer;
+    QByteArray m_rxProtocolLabelBuffer;
+    qint64 m_protocolParsedFrameCount = 0;
+    qint64 m_protocolErrorFrameCount = 0;
+    QString m_pendingProtocolStatusText;
+    QString m_lastProtocolStatusText;
     AppTextEncoding::StreamDecoder m_rxStreamDecoder;
     QByteArray m_autoReplyBuffer;
     qint64 m_rxCount = 0;
@@ -473,6 +516,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     qint64 m_fileSendTotal = 0;
     qint64 m_fileSendSent = 0;
     int m_terminalStartRecord = 0;
+    qint64 m_terminalPausedEndRecordId = -1;
+    bool m_terminalDirtyWhilePaused = false;
     int m_terminalCurrentSearchMatch = -1;
     bool m_terminalReviewingHistory = false;
     bool m_terminalMissedNewData = false;
@@ -486,11 +531,14 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     QTimer m_fileSendTimer;
     QTimer m_macroTimer;
     QTimer m_rxFrameIdleTimer;
+    QTimer m_protocolStatusTimer;
     QThread *m_scriptThread = nullptr;
     ScriptRunner *m_scriptRunner = nullptr;
-    QFile m_receiveCaptureFile;
-    QFile m_autoLogFile;
+    AsyncFileWriter m_receiveCaptureWriter;
+    AsyncFileWriter m_autoLogWriter;
     QFile m_fileSendFile;
+    bool m_fileSendWaitingForDrain = false;
+    bool m_modbusSessionActive = false;
     QByteArray m_macroWaitBuffer;
     QString m_autoLogSessionStamp;
     QElapsedTimer m_macroStepClock;
@@ -525,6 +573,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     FluentQt::PushButton *m_terminalFollowButton = nullptr;
     FluentQt::ComboBox *m_terminalFilterCombo = nullptr;
     FluentQt::ComboBox *m_receiveEncodingCombo = nullptr;
+    FluentQt::ComboBox *m_ansiModeCombo = nullptr;
+    FluentQt::ExpandSettingCard *m_modbusCard = nullptr;
     FluentQt::ComboBox *m_frameModeCombo = nullptr;
     FluentQt::ComboBox *m_protocolTemplateCombo = nullptr;
     FluentQt::ComboBox *m_protocolLengthSizeCombo = nullptr;
@@ -609,7 +659,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     FluentQt::PushButton *m_packetImportButton = nullptr;
     FluentQt::PushButton *m_packetExportButton = nullptr;
     FluentQt::PushButton *m_macroSaveButton = nullptr;
-    FluentQt::PushButton *m_macroLoadButton = nullptr;
+    FluentQt::PushButton *m_macroNewButton = nullptr;
+    FluentQt::PushButton *m_macroCopyButton = nullptr;
     FluentQt::PushButton *m_macroDeleteButton = nullptr;
     FluentQt::PushButton *m_macroStopButton = nullptr;
     FluentQt::PushButton *m_macroExportButton = nullptr;

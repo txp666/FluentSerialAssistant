@@ -4,8 +4,156 @@
 
 #include <QtGui/QTextBlock>
 
+#include <limits>
+
 using namespace FluentQt;
 using namespace WorkbenchPagePrivate;
+
+namespace {
+
+constexpr int TerminalSoftContinuationLimit = 32768;
+
+QVector<AppAnsi::Span> sliceSpans(const QVector<AppAnsi::Span> &spans, int from, int length)
+{
+    QVector<AppAnsi::Span> sliced;
+    if (spans.isEmpty() || length <= 0) {
+        return sliced;
+    }
+    const int to = from + length;
+    for (const AppAnsi::Span &span : spans) {
+        const int s = qMax(from, span.start);
+        const int e = qMin(to, span.start + span.length);
+        if (e > s) {
+            AppAnsi::Span clipped = span;
+            clipped.start = s - from;
+            clipped.length = e - s;
+            sliced.append(clipped);
+        }
+    }
+    return sliced;
+}
+
+QVector<AppAnsi::Span> offsetSpans(QVector<AppAnsi::Span> spans, int delta)
+{
+    if (delta != 0) {
+        for (AppAnsi::Span &span : spans) {
+            span.start += delta;
+        }
+    }
+    return spans;
+}
+
+AppAnsi::ProcessedChunk normalizeCrLfKeepingSpans(const QString &text, const QVector<AppAnsi::Span> &spans)
+{
+    AppAnsi::ProcessedChunk result;
+    if (!text.contains(QStringLiteral("\r\n"))) {
+        result.cleanText = text;
+        result.spans = spans;
+        return result;
+    }
+
+    const int n = static_cast<int>(text.size());
+    QVector<int> newIndex(n + 1, 0);
+    result.cleanText.reserve(n);
+    int outPos = 0;
+    for (int i = 0; i < n; ++i) {
+        newIndex[i] = outPos;
+        if (text.at(i) == QLatin1Char('\r') && i + 1 < n && text.at(i + 1) == QLatin1Char('\n')) {
+            continue;
+        }
+        result.cleanText.append(text.at(i));
+        ++outPos;
+    }
+    newIndex[n] = outPos;
+
+    result.spans.reserve(spans.size());
+    for (const AppAnsi::Span &span : spans) {
+        const int s = qBound(0, span.start, n);
+        const int e = qBound(s, span.start + span.length, n);
+        const int ns = newIndex[s];
+        const int ne = newIndex[e];
+        if (ne > ns) {
+            AppAnsi::Span mapped = span;
+            mapped.start = ns;
+            mapped.length = ne - ns;
+            result.spans.append(mapped);
+        }
+    }
+    return result;
+}
+
+void sanitizeControlCharsInPlace(QString &text, bool keepNewlines)
+{
+    for (QChar &ch : text) {
+        if (ch == QLatin1Char('\t') || (keepNewlines && ch == QLatin1Char('\n'))) {
+            continue;
+        }
+        if (ch.unicode() < 0x20) {
+            ch = QLatin1Char('.');
+        }
+    }
+}
+
+bool containsLineEditControl(const QString &text)
+{
+    for (const QChar ch : text) {
+        if (ch == QLatin1Char('\r') || ch == QLatin1Char('\b') || ch == QChar(u'\uE000') || ch == QChar(u'\uE002')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+AppAnsi::ProcessedChunk applyOverwriteIfNeeded(const QString &existingText, const QVector<AppAnsi::Span> &existingSpans,
+                                               const QString &segment, const QVector<AppAnsi::Span> &segmentSpans)
+{
+    if (containsLineEditControl(segment)) {
+        return AppAnsi::applyLineOverwrite(existingText, existingSpans, segment, segmentSpans);
+    }
+    AppAnsi::ProcessedChunk merged;
+    merged.cleanText = existingText + segment;
+    merged.spans = existingSpans;
+    if (!segmentSpans.isEmpty()) {
+        const int baseOffset = static_cast<int>(existingText.size());
+        merged.spans.reserve(existingSpans.size() + segmentSpans.size());
+        for (const AppAnsi::Span &span : segmentSpans) {
+            AppAnsi::Span shifted = span;
+            shifted.start += baseOffset;
+            merged.spans.append(shifted);
+        }
+    }
+    return merged;
+}
+
+QTextCharFormat applyAnsiStyle(QTextCharFormat base, const AppAnsi::Style &style)
+{
+    if (style.foreground.isValid()) {
+        base.setForeground(style.foreground);
+    }
+    if (style.background.isValid()) {
+        base.setBackground(style.background);
+    }
+    if (style.bold) {
+        base.setFontWeight(QFont::Bold);
+    }
+    if (style.italic) {
+        base.setFontItalic(true);
+    }
+    if (style.underline) {
+        base.setFontUnderline(true);
+    }
+    if (style.dim) {
+        QColor fg = base.foreground().style() != Qt::NoBrush
+                        ? base.foreground().color()
+                        : (ThemeManager::instance()->effectiveTheme() == Theme::Dark ? QColor(200, 200, 200)
+                                                                                     : QColor(80, 80, 80));
+        fg.setAlpha(155);
+        base.setForeground(fg);
+    }
+    return base;
+}
+
+} // namespace
 
 SerialPortConfig WorkbenchPage::currentSerialConfig() const
 {
@@ -124,6 +272,43 @@ QByteArray WorkbenchPage::frameBoundaryPattern(bool *ok) const
 QString WorkbenchPage::currentDisplayMode() const
 {
     return m_displayModeSegment ? m_displayModeSegment->currentItem() : QStringLiteral("text");
+}
+
+AppAnsi::Mode WorkbenchPage::currentAnsiMode() const
+{
+    return AppAnsi::modeFromKey(m_ansiModeCombo ? m_ansiModeCombo->currentData().toString() : QStringLiteral("color"));
+}
+
+qint64 WorkbenchPage::savedMaxRecordBytes()
+{
+    AppSettings settings;
+    constexpr qint64 DefaultMaxBytes = 64LL * 1024 * 1024;
+    constexpr qint64 MinBytes = 1024;
+    constexpr qint64 MaxBytes = 1024LL * 1024 * 1024;
+    if (!settings.contains(QStringLiteral("terminal/maxRecordBytes"))) {
+        return DefaultMaxBytes;
+    }
+    bool ok = false;
+    const qint64 value = settings.value(QStringLiteral("terminal/maxRecordBytes")).toLongLong(&ok);
+    return ok ? qBound(MinBytes, value, MaxBytes) : DefaultMaxBytes;
+}
+
+qint64 WorkbenchPage::recordByteSize(const SessionRecord &record)
+{
+    return qint64(record.bytes.size()) + qint64(record.rawDecodedText.size() + record.terminalText.size() +
+                                                record.displayText.size() + record.sourceLabel.size()) *
+                                             qint64(sizeof(QChar));
+}
+
+void WorkbenchPage::setTerminalRecordByteLimit(qint64 bytes)
+{
+    m_maxRecordBytes = qBound<qint64>(1024, bytes, 1024LL * 1024 * 1024);
+    trimRecords();
+    if (m_terminalView) {
+        const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
+        trimTerminalDocument();
+        updateTerminalFollowButton();
+    }
 }
 
 QString WorkbenchPage::terminalSearchText() const
@@ -319,15 +504,7 @@ void WorkbenchPage::recordReceivedBytes(const QByteArray &data)
     }
 
     m_rxCount += data.size();
-    if (m_saveReceiveCheck && m_saveReceiveCheck->isChecked()) {
-        if (!m_receiveCaptureFile.isOpen()) {
-            updateReceiveCapture(true);
-        }
-        if (m_receiveCaptureFile.isOpen()) {
-            m_receiveCaptureFile.write(data);
-            m_receiveCaptureFile.flush();
-        }
-    }
+    writeReceiveCaptureData(data);
     m_countersDirty = true;
 }
 
@@ -464,12 +641,14 @@ void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &da
                                 ? m_rxStreamDecoder.decode(data, receiveEncodingKey())
                                 : AppTextEncoding::decode(data, direction == RecordDirection::Rx ? receiveEncodingKey()
                                                                                                  : sendEncodingKey());
-    record.terminalText = AppTextEncoding::toTerminalText(decoded);
-    record.displayText = AppTextEncoding::toSingleLineText(decoded);
+    record.rawDecodedText = decoded;
+    const QString cleanDecoded = AppAnsi::stripAnsi(decoded);
+    record.terminalText = AppTextEncoding::toTerminalText(cleanDecoded);
+    record.displayText = AppTextEncoding::toSingleLineText(cleanDecoded);
     record.sourceLabel = sourceLabel;
     record.receivedAsStream = receivedAsStream;
     if (direction == RecordDirection::Rx) {
-        const QString protocolLabel = protocolParseSourceLabel(data);
+        const QString protocolLabel = protocolParseSourceLabel(data, record.receivedAsStream);
         if (!protocolLabel.isEmpty()) {
             record.sourceLabel = record.sourceLabel.trimmed().isEmpty()
                                      ? protocolLabel
@@ -477,6 +656,7 @@ void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &da
         }
     }
     m_records.append(record);
+    m_retainedRecordBytes += recordByteSize(record);
     m_pendingRecordIndexes.append(m_firstRecordIndex + m_records.size() - 1);
     writeAutoLogRecord(record);
     appendQuickPlotRecord(record);
@@ -489,15 +669,7 @@ void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &da
 
     if (direction == RecordDirection::Rx && updateStats) {
         m_rxCount += data.size();
-        if (m_saveReceiveCheck && m_saveReceiveCheck->isChecked()) {
-            if (!m_receiveCaptureFile.isOpen()) {
-                updateReceiveCapture(true);
-            }
-            if (m_receiveCaptureFile.isOpen()) {
-                m_receiveCaptureFile.write(data);
-                m_receiveCaptureFile.flush();
-            }
-        }
+        writeReceiveCaptureData(data);
     } else if (direction == RecordDirection::Tx && updateStats) {
         m_txCount += data.size();
     }
@@ -509,10 +681,14 @@ void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &da
 void WorkbenchPage::trimRecords()
 {
     const int maxRecords = maxRecordCount();
-    while (m_records.size() > maxRecords) {
+    while (m_records.size() > maxRecords || (m_records.size() > 1 && m_retainedRecordBytes > m_maxRecordBytes)) {
+        m_retainedRecordBytes = qMax<qint64>(0, m_retainedRecordBytes - recordByteSize(m_records.first()));
         m_records.removeFirst();
         ++m_firstRecordIndex;
         m_terminalStartRecord = qMax(0, m_terminalStartRecord - 1);
+    }
+    if (m_records.isEmpty()) {
+        m_retainedRecordBytes = 0;
     }
     while (!m_pendingRecordIndexes.isEmpty() && m_pendingRecordIndexes.first() < m_firstRecordIndex) {
         m_pendingRecordIndexes.removeFirst();
@@ -523,7 +699,13 @@ void WorkbenchPage::clearTerminal()
 {
     const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);
     m_rxFrameBuffer.clear();
+    m_rxProtocolLabelBuffer.clear();
+    m_protocolParsedFrameCount = 0;
+    m_protocolErrorFrameCount = 0;
     m_terminalStartRecord = m_records.size();
+    m_terminalPausedEndRecordId =
+        (m_pauseCheck && m_pauseCheck->isChecked()) ? (m_firstRecordIndex + m_records.size()) : -1;
+    m_terminalDirtyWhilePaused = false;
     m_pendingRecordIndexes.clear();
     m_terminalSearchMatches.clear();
     m_terminalRecordRanges.clear();
@@ -532,6 +714,7 @@ void WorkbenchPage::clearTerminal()
     resetTerminalStream();
     resetTerminalSearchNavigation();
     m_terminalView->clear();
+    updateProtocolTemplateActionState();
     updateTerminalFollowButton();
     updateCounters();
 }
@@ -548,6 +731,43 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
     const int previousSearchMatch = m_terminalCurrentSearchMatch;
     const int previousScroll = m_terminalView->verticalScrollBar()->value();
     const int previousHorizontalScroll = m_terminalView->horizontalScrollBar()->value();
+
+    qint64 anchorRecordId = -1;
+    double anchorFraction = 0.0;
+    int savedTopY = 0;
+    if (!followTail && !m_terminalRecordRanges.isEmpty()) {
+        const QTextCursor topCursor = m_terminalView->cursorForPosition(QPoint(8, 8));
+        const int anchorPos = topCursor.position();
+        savedTopY = m_terminalView->cursorRect(topCursor).top();
+        int bestDistance = std::numeric_limits<int>::max();
+        for (auto it = m_terminalRecordRanges.cbegin(); it != m_terminalRecordRanges.cend(); ++it) {
+            const TerminalRecordRange &range = it.value();
+            int distance = 0;
+            if (anchorPos < range.position) {
+                distance = range.position - anchorPos;
+            } else if (range.length > 0 && anchorPos >= range.position + range.length) {
+                distance = anchorPos - (range.position + range.length) + 1;
+            } else if (range.length == 0 && anchorPos > range.position) {
+                distance = anchorPos - range.position;
+            }
+            if (distance < bestDistance || (distance == bestDistance && it.key() < anchorRecordId)) {
+                bestDistance = distance;
+                anchorRecordId = it.key();
+                anchorFraction = range.length > 0
+                                     ? qBound(0.0, double(anchorPos - range.position) / double(range.length), 1.0)
+                                     : 0.0;
+                if (distance == 0) {
+                    break;
+                }
+            }
+        }
+    }
+
+    const bool pausedSnapshot = m_pauseCheck && m_pauseCheck->isChecked() && m_terminalPausedEndRecordId >= 0;
+    if (pausedSnapshot) {
+        m_terminalDirtyWhilePaused = true;
+    }
+
     m_terminalSearchMatches.clear();
     m_terminalRecordRanges.clear();
     resetTerminalStream();
@@ -559,6 +779,9 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
     cursor.beginEditBlock();
     bool hasOutput = false;
     for (int i = m_terminalStartRecord; i < m_records.size(); ++i) {
+        if (pausedSnapshot && m_firstRecordIndex + i >= m_terminalPausedEndRecordId) {
+            break;
+        }
         if (!recordMatchesTerminalFilter(m_records.at(i))) {
             continue;
         }
@@ -573,7 +796,13 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
     m_terminalCurrentSearchMatch = -1;
     trimTerminalDocument();
 
-    m_pendingRecordIndexes.clear();
+    if (pausedSnapshot) {
+        while (!m_pendingRecordIndexes.isEmpty() && m_pendingRecordIndexes.first() < m_terminalPausedEndRecordId) {
+            m_pendingRecordIndexes.removeFirst();
+        }
+    } else {
+        m_pendingRecordIndexes.clear();
+    }
     if (m_terminalSearchMatches.isEmpty()) {
         m_terminalCurrentSearchMatch = -1;
     } else if (previousSearchMatch >= 0) {
@@ -589,6 +818,39 @@ void WorkbenchPage::renderTerminal(bool navigateToMatch)
         m_terminalView->setTextCursor(cursor);
         m_terminalView->ensureCursorVisible();
         m_terminalView->verticalScrollBar()->setValue(m_terminalView->verticalScrollBar()->maximum());
+    } else if (anchorRecordId >= 0 && !m_terminalRecordRanges.isEmpty()) {
+        auto it = m_terminalRecordRanges.constFind(anchorRecordId);
+        if (it == m_terminalRecordRanges.cend()) {
+            qint64 bestGeKey = std::numeric_limits<qint64>::max();
+            qint64 maxKey = std::numeric_limits<qint64>::min();
+            auto bestGeIt = m_terminalRecordRanges.cend();
+            auto maxIt = m_terminalRecordRanges.cend();
+            for (auto scan = m_terminalRecordRanges.cbegin(); scan != m_terminalRecordRanges.cend(); ++scan) {
+                if (scan.key() >= anchorRecordId && scan.key() < bestGeKey) {
+                    bestGeKey = scan.key();
+                    bestGeIt = scan;
+                }
+                if (scan.key() > maxKey) {
+                    maxKey = scan.key();
+                    maxIt = scan;
+                }
+            }
+            it = bestGeIt != m_terminalRecordRanges.cend() ? bestGeIt : maxIt;
+        }
+        if (it != m_terminalRecordRanges.cend()) {
+            const TerminalRecordRange &range = it.value();
+            const int maxDocPos = qMax(0, m_terminalView->document()->characterCount() - 1);
+            const int targetPos = qBound(0, range.position + qRound(anchorFraction * range.length), maxDocPos);
+            QTextCursor tc(m_terminalView->document());
+            tc.setPosition(targetPos);
+            auto *scrollBar = m_terminalView->verticalScrollBar();
+            const int currentTopY = m_terminalView->cursorRect(tc).top();
+            scrollBar->setValue(scrollBar->value() + currentTopY - savedTopY);
+            m_terminalView->horizontalScrollBar()->setValue(previousHorizontalScroll);
+        } else {
+            m_terminalView->verticalScrollBar()->setValue(previousScroll);
+            m_terminalView->horizontalScrollBar()->setValue(previousHorizontalScroll);
+        }
     } else {
         m_terminalView->verticalScrollBar()->setValue(previousScroll);
         m_terminalView->horizontalScrollBar()->setValue(previousHorizontalScroll);
@@ -615,8 +877,20 @@ void WorkbenchPage::trimTerminalDocument()
         // same retained-record limit instead of letting one block grow forever.
         const int lastBlockStart = document->lastBlock().position();
         if (firstRetainedPosition > lastBlockStart) {
-            m_terminalStreamContentStart =
-                qMax(0, m_terminalStreamContentStart - (firstRetainedPosition - lastBlockStart));
+            const int removedInBlock = firstRetainedPosition - lastBlockStart;
+            const int removedFromPrefix = qMin(m_terminalStreamContentStart, removedInBlock);
+            const int removedFromContent = qMax(0, removedInBlock - m_terminalStreamContentStart);
+            m_terminalStreamContentStart -= removedFromPrefix;
+            if (removedFromContent > 0 && m_terminalStreamOpen) {
+                if (removedFromContent >= m_terminalStreamContentText.size()) {
+                    m_terminalStreamContentText.clear();
+                    m_terminalStreamContentSpans.clear();
+                } else {
+                    m_terminalStreamContentText.remove(0, removedFromContent);
+                    m_terminalStreamContentSpans = sliceSpans(m_terminalStreamContentSpans, removedFromContent,
+                                                              m_terminalStreamContentText.size());
+                }
+            }
         }
         QTextCursor expired(document);
         expired.setPosition(firstRetainedPosition, QTextCursor::KeepAnchor);
@@ -702,9 +976,76 @@ bool WorkbenchPage::appendRecordToTerminal(QTextCursor &cursor, const SessionRec
     }
 
     int contentStart = 0;
-    const QString line = formatRecordLine(record, &contentStart);
+    QString line;
+    QVector<AppAnsi::Span> ansiSpans;
+    if (currentDisplayMode() == QStringLiteral("text")) {
+        const AppAnsi::Mode ansiMode = currentAnsiMode();
+        const bool darkTheme = ThemeManager::instance()->effectiveTheme() == Theme::Dark;
+        const QString sourceText = !record.rawDecodedText.isEmpty() ? record.rawDecodedText : record.terminalText;
+        AppAnsi::ProcessedChunk processed =
+            AppAnsi::processChunk(sourceText, ansiMode, darkTheme, &m_terminalAnsiState);
+        const bool singleLine = m_timestampCheck && m_timestampCheck->isChecked();
+
+        if (ansiMode == AppAnsi::Mode::RawSymbols) {
+            if (singleLine) {
+                processed.cleanText.replace(QLatin1Char('\n'), QLatin1Char(' '));
+            } else {
+                while (processed.cleanText.endsWith(QLatin1Char('\n'))) {
+                    processed.cleanText.chop(1);
+                }
+            }
+        } else {
+            processed = normalizeCrLfKeepingSpans(processed.cleanText, processed.spans);
+            if (containsLineEditControl(processed.cleanText)) {
+                QString rebuilt;
+                QVector<AppAnsi::Span> rebuiltSpans;
+                int segStart = 0;
+                while (segStart <= processed.cleanText.size()) {
+                    const int nlPos = static_cast<int>(processed.cleanText.indexOf(QLatin1Char('\n'), segStart));
+                    const int segEnd = nlPos >= 0 ? nlPos : static_cast<int>(processed.cleanText.size());
+                    const QString seg = processed.cleanText.mid(segStart, segEnd - segStart);
+                    const QVector<AppAnsi::Span> segSpans = sliceSpans(processed.spans, segStart, segEnd - segStart);
+                    AppAnsi::ProcessedChunk lineChunk = applyOverwriteIfNeeded(QString(), {}, seg, segSpans);
+                    const int base = static_cast<int>(rebuilt.size());
+                    rebuilt.append(lineChunk.cleanText);
+                    for (AppAnsi::Span span : lineChunk.spans) {
+                        span.start += base;
+                        rebuiltSpans.append(span);
+                    }
+                    if (nlPos < 0) {
+                        break;
+                    }
+                    rebuilt.append(QLatin1Char('\n'));
+                    segStart = nlPos + 1;
+                }
+                processed.cleanText = std::move(rebuilt);
+                processed.spans = std::move(rebuiltSpans);
+            }
+            if (singleLine) {
+                processed.cleanText.replace(QLatin1Char('\n'), QLatin1Char(' '));
+                sanitizeControlCharsInPlace(processed.cleanText, false);
+            } else {
+                while (processed.cleanText.endsWith(QLatin1Char('\n'))) {
+                    processed.cleanText.chop(1);
+                }
+                processed.spans = sliceSpans(processed.spans, 0, processed.cleanText.size());
+                sanitizeControlCharsInPlace(processed.cleanText, true);
+            }
+        }
+
+        SessionRecord displayRecord = record;
+        displayRecord.terminalText = processed.cleanText;
+        displayRecord.displayText = processed.cleanText;
+        line = formatRecordLine(displayRecord, &contentStart);
+        if (ansiMode == AppAnsi::Mode::Color) {
+            ansiSpans = std::move(processed.spans);
+        }
+    } else {
+        line = formatRecordLine(record, &contentStart);
+    }
+
     const int recordStart = cursor.position();
-    appendStyledTerminalText(cursor, record, line, contentStart, query);
+    appendStyledTerminalText(cursor, record, line, contentStart, query, ansiSpans);
     m_terminalRecordRanges.insert(recordId, {recordStart, cursor.position() - recordStart});
     return true;
 }
@@ -716,6 +1057,9 @@ void WorkbenchPage::resetTerminalStream()
     m_terminalStreamBreaks = 0;
     m_terminalStreamOpen = false;
     m_terminalStreamLastCR = false;
+    m_terminalAnsiState.reset();
+    m_terminalStreamContentText.clear();
+    m_terminalStreamContentSpans.clear();
 }
 
 bool WorkbenchPage::appendStreamRecordToTerminal(QTextCursor &cursor, const SessionRecord &record, qint64 recordId,
@@ -726,35 +1070,73 @@ bool WorkbenchPage::appendStreamRecordToTerminal(QTextCursor &cursor, const Sess
     }
     m_terminalStreamSource = record.sourceLabel;
 
-    // The record's display text omits trailing line endings. Restore them for
-    // stream layout, without changing the raw records used by export and plots.
-    QString payload = record.terminalText;
-    int lineEndings = 0;
-    for (int index = record.bytes.size() - 1; index >= 0;) {
-        if (record.bytes.at(index) == '\n') {
-            --index;
-            if (index >= 0 && record.bytes.at(index) == '\r') {
+    QString sourceText;
+    if (!record.rawDecodedText.isEmpty()) {
+        sourceText = record.rawDecodedText;
+    } else {
+        // Fallback for manually constructed records without rawDecodedText.
+        sourceText = record.terminalText;
+        int lineEndings = 0;
+        for (int index = record.bytes.size() - 1; index >= 0;) {
+            if (record.bytes.at(index) == '\n') {
                 --index;
+                if (index >= 0 && record.bytes.at(index) == '\r') {
+                    --index;
+                }
+            } else if (record.bytes.at(index) == '\r') {
+                --index;
+            } else {
+                break;
             }
-        } else if (record.bytes.at(index) == '\r') {
-            --index;
-        } else {
-            break;
+            ++lineEndings;
         }
-        ++lineEndings;
+        sourceText.append(QString(lineEndings, QLatin1Char('\n')));
     }
-    payload.append(QString(lineEndings, QLatin1Char('\n')));
-    if (m_terminalStreamLastCR && record.bytes.startsWith('\n') && payload.startsWith(QLatin1Char('\n'))) {
-        payload.remove(0, 1);
+
+    const AppAnsi::Mode ansiMode = currentAnsiMode();
+    const bool darkTheme = ThemeManager::instance()->effectiveTheme() == Theme::Dark;
+    AppAnsi::ProcessedChunk processed = AppAnsi::processChunk(sourceText, ansiMode, darkTheme, &m_terminalAnsiState);
+
+    if (ansiMode != AppAnsi::Mode::RawSymbols && !processed.cleanText.isEmpty()) {
+        if (m_terminalStreamLastCR) {
+            m_terminalStreamLastCR = false;
+            if (!processed.cleanText.startsWith(QLatin1Char('\n'))) {
+                processed.cleanText.prepend(QLatin1Char('\r'));
+                processed.spans = offsetSpans(std::move(processed.spans), 1);
+            }
+        }
+        processed = normalizeCrLfKeepingSpans(processed.cleanText, processed.spans);
+        if (processed.cleanText.endsWith(QLatin1Char('\r'))) {
+            processed.cleanText.chop(1);
+            processed.spans = sliceSpans(processed.spans, 0, processed.cleanText.size());
+            m_terminalStreamLastCR = true;
+        }
     }
-    m_terminalStreamLastCR = record.bytes.endsWith('\r');
 
     int recordStart = cursor.position();
     bool started = false;
-    const QStringList parts = payload.split(QLatin1Char('\n'));
-    for (int index = 0; index < parts.size(); ++index) {
-        const QString &part = parts.at(index);
-        if (!part.isEmpty()) {
+    const QString &payload = processed.cleanText;
+    const QVector<AppAnsi::Span> &payloadSpans =
+        ansiMode == AppAnsi::Mode::Color ? processed.spans : QVector<AppAnsi::Span>{};
+
+    int segStart = 0;
+    while (segStart <= payload.size()) {
+        const int nlPos = static_cast<int>(payload.indexOf(QLatin1Char('\n'), segStart));
+        const int segEnd = nlPos >= 0 ? nlPos : static_cast<int>(payload.size());
+        const int segLen = segEnd - segStart;
+
+        if (segLen > 0) {
+            if (m_terminalStreamOpen && m_terminalStreamContentText.size() >= TerminalSoftContinuationLimit) {
+                m_terminalStreamOpen = false;
+                m_terminalStreamBreaks = 1;
+                m_terminalStreamContentText.clear();
+                m_terminalStreamContentSpans.clear();
+            }
+
+            const QString segText = payload.mid(segStart, segLen);
+            const QVector<AppAnsi::Span> segSpans = sliceSpans(payloadSpans, segStart, segLen);
+            const bool isOverwrite = ansiMode != AppAnsi::Mode::RawSymbols && containsLineEditControl(segText);
+
             QString line;
             if (!m_terminalStreamOpen) {
                 if (hasPrevious) {
@@ -763,8 +1145,16 @@ bool WorkbenchPage::appendStreamRecordToTerminal(QTextCursor &cursor, const Sess
                     }
                 }
                 m_terminalStreamBreaks = 0;
+                AppAnsi::ProcessedChunk merged = ansiMode == AppAnsi::Mode::RawSymbols
+                                                     ? AppAnsi::ProcessedChunk{segText, {}}
+                                                     : applyOverwriteIfNeeded(QString(), {}, segText, segSpans);
+                if (ansiMode != AppAnsi::Mode::RawSymbols) {
+                    sanitizeControlCharsInPlace(merged.cleanText, false);
+                }
+                m_terminalStreamContentText = merged.cleanText;
+                m_terminalStreamContentSpans = merged.spans;
                 SessionRecord displayRecord = record;
-                displayRecord.terminalText = part;
+                displayRecord.terminalText = m_terminalStreamContentText;
                 line = formatRecordLine(displayRecord, &m_terminalStreamContentStart);
                 if (!started) {
                     recordStart = cursor.position();
@@ -779,27 +1169,59 @@ bool WorkbenchPage::appendStreamRecordToTerminal(QTextCursor &cursor, const Sess
                 while (!m_terminalSearchMatches.isEmpty() && m_terminalSearchMatches.last().position >= blockStart) {
                     m_terminalSearchMatches.removeLast();
                 }
-                line = cursor.block().text() + part;
+                const QString prefix = cursor.block().text().left(m_terminalStreamContentStart);
+                AppAnsi::ProcessedChunk merged =
+                    ansiMode == AppAnsi::Mode::RawSymbols
+                        ? AppAnsi::ProcessedChunk{m_terminalStreamContentText + segText, {}}
+                        : applyOverwriteIfNeeded(m_terminalStreamContentText, m_terminalStreamContentSpans, segText,
+                                                 segSpans);
+                if (ansiMode != AppAnsi::Mode::RawSymbols) {
+                    sanitizeControlCharsInPlace(merged.cleanText, false);
+                }
+                m_terminalStreamContentText = merged.cleanText;
+                m_terminalStreamContentSpans = merged.spans;
+                line = prefix + m_terminalStreamContentText;
+                if (isOverwrite) {
+                    recordStart = blockStart + m_terminalStreamContentStart;
+                }
                 cursor.movePosition(QTextCursor::StartOfBlock);
                 cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
                 cursor.removeSelectedText();
             }
-            appendStyledTerminalText(cursor, record, line, m_terminalStreamContentStart, query);
+
+            appendStyledTerminalText(cursor, record, line, m_terminalStreamContentStart, query,
+                                     ansiMode == AppAnsi::Mode::Color ? m_terminalStreamContentSpans
+                                                                      : QVector<AppAnsi::Span>{});
             m_terminalStreamOpen = true;
             hasPrevious = true;
             started = true;
+
+            if (m_terminalStreamContentText.size() >= TerminalSoftContinuationLimit) {
+                m_terminalStreamOpen = false;
+                m_terminalStreamBreaks = 1;
+                m_terminalStreamContentText.clear();
+                m_terminalStreamContentSpans.clear();
+            }
         }
-        if (index + 1 < parts.size()) {
-            m_terminalStreamOpen = false;
-            ++m_terminalStreamBreaks;
+
+        if (nlPos < 0) {
+            break;
         }
+        m_terminalStreamOpen = false;
+        m_terminalStreamContentText.clear();
+        m_terminalStreamContentSpans.clear();
+        ++m_terminalStreamBreaks;
+        segStart = nlPos + 1;
     }
-    m_terminalRecordRanges.insert(recordId, {recordStart, cursor.position() - recordStart});
-    return true;
+
+    const int actualStart = qMin(recordStart, cursor.position());
+    m_terminalRecordRanges.insert(recordId, {actualStart, qMax(0, cursor.position() - actualStart)});
+    return started;
 }
 
 void WorkbenchPage::appendStyledTerminalText(QTextCursor &cursor, const SessionRecord &record, const QString &line,
-                                             int contentStart, const TerminalSearchQuery &query)
+                                             int contentStart, const TerminalSearchQuery &query,
+                                             const QVector<AppAnsi::Span> &ansiSpans)
 {
     QTextCharFormat format;
     if (record.direction == RecordDirection::Tx) {
@@ -839,33 +1261,93 @@ void WorkbenchPage::appendStyledTerminalText(QTextCursor &cursor, const SessionR
     }
     const int prefixEnd = m_terminalColorConfig.espIdfEnabled ? espIdfLogPrefixEnd(line, prefixStart) : -1;
 
-    // Default and ESP-IDF colors fill the gaps between custom matches. Each
-    // segment still passes through the search-background formatter.
-    const auto insertBaseRange = [&](int start, int end) {
-        const int levelStart = qMax(start, prefixStart);
-        const int levelEnd = qMin(end, prefixEnd);
-        if (levelEnd > levelStart) {
-            insertTextWithSearchHighlights(cursor, line, start, levelStart - start, format, searchRanges);
-            QTextCharFormat levelFormat = format;
-            levelFormat.setForeground(terminalEspIdfLogLevelColor(line.at(prefixStart)));
-            insertTextWithSearchHighlights(cursor, line, levelStart, levelEnd - levelStart, levelFormat, searchRanges);
-            insertTextWithSearchHighlights(cursor, line, levelEnd, end - levelEnd, format, searchRanges);
-        } else {
-            insertTextWithSearchHighlights(cursor, line, start, end - start, format, searchRanges);
+    const auto insertWithEspIdf = [&](int start, int end, const QTextCharFormat &baseFmt, bool allowEspIdf) {
+        if (end <= start) {
+            return;
+        }
+        if (allowEspIdf && prefixEnd > prefixStart) {
+            const int levelStart = qMax(start, prefixStart);
+            const int levelEnd = qMin(end, prefixEnd);
+            if (levelEnd > levelStart) {
+                insertTextWithSearchHighlights(cursor, line, start, levelStart - start, baseFmt, searchRanges);
+                QTextCharFormat levelFormat = baseFmt;
+                levelFormat.setForeground(terminalEspIdfLogLevelColor(line.at(prefixStart)));
+                insertTextWithSearchHighlights(cursor, line, levelStart, levelEnd - levelStart, levelFormat,
+                                               searchRanges);
+                insertTextWithSearchHighlights(cursor, line, levelEnd, end - levelEnd, baseFmt, searchRanges);
+                return;
+            }
+        }
+        insertTextWithSearchHighlights(cursor, line, start, end - start, baseFmt, searchRanges);
+    };
+
+    const bool useAnsi = currentAnsiMode() == AppAnsi::Mode::Color && !ansiSpans.isEmpty();
+    const auto insertContentRange = [&](int start, int end, const QColor &overrideForeground) {
+        if (end <= start) {
+            return;
+        }
+        if (!useAnsi) {
+            if (overrideForeground.isValid()) {
+                QTextCharFormat customFormat = format;
+                customFormat.setForeground(overrideForeground);
+                insertTextWithSearchHighlights(cursor, line, start, end - start, customFormat, searchRanges);
+            } else {
+                insertWithEspIdf(start, end, format, true);
+            }
+            return;
+        }
+
+        int pos = start;
+        for (const AppAnsi::Span &span : ansiSpans) {
+            const int spanStart = contentStart + span.start;
+            const int spanEnd = spanStart + span.length;
+            if (spanEnd <= pos) {
+                continue;
+            }
+            if (spanStart >= end) {
+                break;
+            }
+            const int s = qMax(pos, spanStart);
+            const int e = qMin(end, spanEnd);
+            if (s > pos) {
+                if (overrideForeground.isValid()) {
+                    QTextCharFormat customFormat = format;
+                    customFormat.setForeground(overrideForeground);
+                    insertTextWithSearchHighlights(cursor, line, pos, s - pos, customFormat, searchRanges);
+                } else {
+                    insertWithEspIdf(pos, s, format, true);
+                }
+            }
+            QTextCharFormat spanFormat = applyAnsiStyle(format, span.style);
+            if (overrideForeground.isValid()) {
+                spanFormat.setForeground(overrideForeground);
+                insertTextWithSearchHighlights(cursor, line, s, e - s, spanFormat, searchRanges);
+            } else {
+                insertWithEspIdf(s, e, spanFormat, !span.style.foreground.isValid());
+            }
+            pos = e;
+        }
+        if (pos < end) {
+            if (overrideForeground.isValid()) {
+                QTextCharFormat customFormat = format;
+                customFormat.setForeground(overrideForeground);
+                insertTextWithSearchHighlights(cursor, line, pos, end - pos, customFormat, searchRanges);
+            } else {
+                insertWithEspIdf(pos, end, format, true);
+            }
         }
     };
+
     position = contentStart;
     const auto colorRanges = m_terminalColorMatcher.hasRules() ? m_terminalColorMatcher.ranges(line.mid(contentStart))
                                                                : QVector<AppTerminal::ColorSpan>{};
     for (const auto &range : colorRanges) {
         const int start = contentStart + range.start;
-        insertBaseRange(position, start);
-        QTextCharFormat customFormat = format;
-        customFormat.setForeground(range.color);
-        insertTextWithSearchHighlights(cursor, line, start, range.length, customFormat, searchRanges);
+        insertContentRange(position, start, QColor());
+        insertContentRange(start, start + range.length, range.color);
         position = start + range.length;
     }
-    insertBaseRange(position, line.size());
+    insertContentRange(position, line.size(), QColor());
 }
 
 void WorkbenchPage::resetTerminalSearchNavigation() { m_terminalCurrentSearchMatch = -1; }
@@ -1004,7 +1486,8 @@ void WorkbenchPage::positionTerminalFollowButton()
     constexpr int minSideMargin = 8;
     m_terminalFollowButton->adjustSize();
     const int maxWidth = qMax(48, viewportBounds.width() - rightMargin - minSideMargin);
-    const int width = qMin(m_terminalFollowButton->sizeHint().width(), maxWidth);
+    const int desiredWidth = qMax(m_terminalFollowButton->minimumWidth(), m_terminalFollowButton->sizeHint().width());
+    const int width = qMin(desiredWidth, maxWidth);
     m_terminalFollowButton->resize(width, m_terminalFollowButton->height());
     const int x = qMax(viewportBounds.left() + minSideMargin, viewportBounds.right() - width - rightMargin + 1);
     const int y = qMax(viewportBounds.top() + minSideMargin,
@@ -1018,11 +1501,49 @@ void WorkbenchPage::updateTerminalFollowButton()
     if (!m_terminalFollowButton) {
         return;
     }
+    const bool paused = m_pauseCheck && m_pauseCheck->isChecked();
+    if (paused) {
+        const qint64 pausedNewCount =
+            m_terminalPausedEndRecordId >= 0
+                ? qMax<qint64>(0, (m_firstRecordIndex + m_records.size()) -
+                                      qMax(m_firstRecordIndex + m_terminalStartRecord, m_terminalPausedEndRecordId))
+                : 0;
+        const QString label = pausedNewCount > 0 ? AppI18n::text("⏸ 已暂停（+%1）· 继续显示").arg(pausedNewCount)
+                                                 : AppI18n::text("⏸ 已暂停 · 继续显示");
+        const bool hasNew = pausedNewCount > 0;
+        const bool textChanged = m_terminalFollowButton->text() != label;
+        const bool stateChanged = m_terminalFollowButton->property("hasNewData").toBool() != hasNew;
+        if (textChanged) {
+            m_terminalFollowButton->setText(label);
+            m_terminalFollowButton->setAccessibleName(label);
+        }
+        if (stateChanged) {
+            m_terminalFollowButton->setProperty("hasNewData", hasNew);
+            FluentStyleSheet::polish(m_terminalFollowButton);
+        }
+        m_terminalFollowButton->setMinimumWidth(0);
+        if (pausedNewCount > 0) {
+            const QString templateDigits(QString::number(pausedNewCount).size(), QLatin1Char('8'));
+            const QString templateLabel = AppI18n::text("⏸ 已暂停（+%1）· 继续显示").arg(templateDigits);
+            const QFontMetrics fm = m_terminalFollowButton->fontMetrics();
+            const int padding = qMax(0, m_terminalFollowButton->sizeHint().width() - fm.horizontalAdvance(label));
+            const int stableWidth = fm.horizontalAdvance(templateLabel) + padding;
+            m_terminalFollowButton->setMinimumWidth(stableWidth);
+        }
+        positionTerminalFollowButton();
+        if (!m_terminalFollowButton->isVisible()) {
+            m_terminalFollowButton->show();
+            m_terminalFollowButton->raise();
+        }
+        return;
+    }
+
+    m_terminalFollowButton->setMinimumWidth(0);
+
     const auto *scrollBar = m_terminalView ? m_terminalView->verticalScrollBar() : nullptr;
     const bool hasScrollableHistory = scrollBar && scrollBar->maximum() > scrollBar->minimum();
-    const bool paused = m_pauseCheck && m_pauseCheck->isChecked();
     const bool autoScrollEnabled = !m_autoScrollCheck || m_autoScrollCheck->isChecked();
-    const bool shouldShow = autoScrollEnabled && m_terminalReviewingHistory && hasScrollableHistory && !paused;
+    const bool shouldShow = autoScrollEnabled && m_terminalReviewingHistory && hasScrollableHistory;
     if (!shouldShow) {
         m_terminalFollowButton->hide();
         return;
@@ -1071,7 +1592,11 @@ void WorkbenchPage::scheduleTerminalTailScroll()
 
 void WorkbenchPage::flushPendingLines()
 {
-    if (m_pauseCheck->isChecked() || m_pendingRecordIndexes.isEmpty()) {
+    if (m_pauseCheck->isChecked()) {
+        updateTerminalFollowButton();
+        return;
+    }
+    if (m_pendingRecordIndexes.isEmpty()) {
         return;
     }
     const QScopedValueRollback<bool> scrollGuard(m_updatingTerminalScroll, true);

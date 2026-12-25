@@ -253,15 +253,18 @@ void WorkbenchPage::updateProtocolTemplateActionState()
     if (m_protocolStatusLabel && !m_updatingProtocolTemplateUi) {
         const AppProtocol::ProtocolTemplate item = selectedProtocolTemplate();
         if (!enabled) {
-            m_protocolStatusLabel->setText(AppI18n::text("协议模板未启用") + QStringLiteral(" · ") + item.name);
+            setProtocolStatusText(AppI18n::text("协议模板未启用") + QStringLiteral(" · ") + item.name, true);
+        } else if (item.format == AppProtocol::FrameFormat::Text) {
+            setProtocolStatusText(QStringLiteral("%1 · %2").arg(item.name, AppI18n::text("文本帧")), true);
         } else {
-            m_protocolStatusLabel->setText(AppI18n::text("%1 · 帧头 %2 B · 命令 %3 B · %4")
-                                               .arg(item.name)
-                                               .arg(item.header.size())
-                                               .arg(item.commandSize)
-                                               .arg(AppProtocol::hasChecksum(item)
-                                                        ? AppChecksum::labelForAlgorithm(item.checksumAlgorithm)
-                                                        : AppI18n::text("无校验")));
+            setProtocolStatusText(AppI18n::text("%1 · 帧头 %2 B · 命令 %3 B · %4")
+                                      .arg(item.name)
+                                      .arg(item.header.size())
+                                      .arg(item.commandSize)
+                                      .arg(AppProtocol::hasChecksum(item)
+                                               ? AppChecksum::labelForAlgorithm(item.checksumAlgorithm)
+                                               : AppI18n::text("无校验")),
+                                  true);
         }
     }
     if (!m_updatingProtocolTemplateUi) {
@@ -332,6 +335,13 @@ void WorkbenchPage::updateProtocolTemplatePreview()
 
 QString WorkbenchPage::protocolTemplateInputError() const
 {
+    const AppProtocol::ProtocolTemplate item = currentProtocolTemplateFromUi();
+    if (item.format == AppProtocol::FrameFormat::Text) {
+        if (!m_protocolNameEdit || m_protocolNameEdit->text().trimmed().isEmpty()) {
+            return AppI18n::text("模板名称为空");
+        }
+        return AppProtocol::payloadConfigurationError(item);
+    }
     const QString error = protocolInputError(m_protocolNameEdit, m_protocolHeaderEdit, m_protocolTrailerEdit,
                                              {{AppI18n::text("长度偏移"), m_protocolLengthOffsetEdit},
                                               {AppI18n::text("命令偏移"), m_protocolCommandOffsetEdit},
@@ -339,7 +349,7 @@ QString WorkbenchPage::protocolTemplateInputError() const
                                               {AppI18n::text("载荷偏移"), m_protocolPayloadOffsetEdit},
                                               {AppI18n::text("载荷长度"), m_protocolPayloadLengthEdit},
                                               {AppI18n::text("校验起始偏移"), m_protocolChecksumStartEdit}});
-    return error.isEmpty() ? AppProtocol::payloadConfigurationError(currentProtocolTemplateFromUi()) : error;
+    return error.isEmpty() ? AppProtocol::payloadConfigurationError(item) : error;
 }
 
 AppProtocol::ProtocolTemplate WorkbenchPage::selectedProtocolTemplate() const
@@ -387,6 +397,9 @@ AppProtocol::ProtocolTemplate WorkbenchPage::currentProtocolTemplateFromUi() con
     if (m_protocolPayloadEditor) {
         m_protocolPayloadEditor->applyTo(item);
     }
+    if (m_protocolTemplateWindow) {
+        m_protocolTemplateWindow->applyTextFieldsToTemplate(&item);
+    }
     return item;
 }
 
@@ -397,6 +410,9 @@ void WorkbenchPage::applyProtocolTemplate(int index)
         return;
     }
 
+    m_rxProtocolLabelBuffer.clear();
+    m_protocolParsedFrameCount = 0;
+    m_protocolErrorFrameCount = 0;
     const AppProtocol::ProtocolTemplate item = m_protocolTemplates.at(index);
     fillProtocolTemplateEditor(item);
     updateProtocolTemplateActionState();
@@ -442,6 +458,9 @@ void WorkbenchPage::fillProtocolTemplateEditor(const AppProtocol::ProtocolTempla
     if (m_protocolPayloadEditor) {
         m_protocolPayloadEditor->setProtocolTemplate(item);
     }
+    if (m_protocolTemplateWindow) {
+        m_protocolTemplateWindow->syncTextFieldsFromTemplate(item);
+    }
     m_updatingProtocolTemplateUi = false;
 }
 
@@ -472,16 +491,30 @@ void WorkbenchPage::saveCurrentProtocolTemplate()
     }
 
     if (m_protocolTemplateWindow) {
-        const HexParseResult example = parseHexPayload(m_protocolTemplateWindow->sampleHex());
-        if (example.ok) {
-            AppSettings settings;
-            QJsonObject examples =
-                QJsonDocument::fromJson(
-                    settings.value(QLatin1String(ProtocolTemplateExamplesSettingsKey)).toString().toUtf8())
-                    .object();
-            examples.insert(item.name, bytesToHex(example.bytes));
-            settings.setValue(QLatin1String(ProtocolTemplateExamplesSettingsKey),
-                              QString::fromUtf8(QJsonDocument(examples).toJson(QJsonDocument::Compact)));
+        if (item.format == AppProtocol::FrameFormat::Text) {
+            const QString sample = m_protocolTemplateWindow->sampleHex();
+            if (!sample.trimmed().isEmpty()) {
+                AppSettings settings;
+                QJsonObject examples =
+                    QJsonDocument::fromJson(
+                        settings.value(QLatin1String(ProtocolTemplateExamplesSettingsKey)).toString().toUtf8())
+                        .object();
+                examples.insert(item.name, sample);
+                settings.setValue(QLatin1String(ProtocolTemplateExamplesSettingsKey),
+                                  QString::fromUtf8(QJsonDocument(examples).toJson(QJsonDocument::Compact)));
+            }
+        } else {
+            const HexParseResult example = parseHexPayload(m_protocolTemplateWindow->sampleHex());
+            if (example.ok) {
+                AppSettings settings;
+                QJsonObject examples =
+                    QJsonDocument::fromJson(
+                        settings.value(QLatin1String(ProtocolTemplateExamplesSettingsKey)).toString().toUtf8())
+                        .object();
+                examples.insert(item.name, bytesToHex(example.bytes));
+                settings.setValue(QLatin1String(ProtocolTemplateExamplesSettingsKey),
+                                  QString::fromUtf8(QJsonDocument(examples).toJson(QJsonDocument::Compact)));
+            }
         }
     }
     updateProtocolTemplateCombo(index, false);
@@ -534,30 +567,255 @@ void WorkbenchPage::insertProtocolTemplateExample()
     showInfo(AppI18n::text("已添加示例模板"), item.name);
 }
 
-QString WorkbenchPage::protocolParseSourceLabel(const QByteArray &data)
+void WorkbenchPage::setProtocolStatusText(const QString &text, bool immediate)
 {
-    // Keep the latest frame even while the editor is closed, so it is ready
-    // when the editor opens.
-    if (m_protocolTemplateWindow) {
-        m_protocolTemplateWindow->setLastFrame(data);
+    if (!m_protocolStatusLabel) {
+        return;
     }
+    const auto applyText = [this](const QString &value) {
+        m_lastProtocolStatusText = value;
+        const QString displayed =
+            m_protocolStatusLabel->isVisible() && m_protocolStatusLabel->width() > 24
+                ? m_protocolStatusLabel->fontMetrics().elidedText(value, Qt::ElideRight, m_protocolStatusLabel->width())
+                : value;
+        m_protocolStatusLabel->setText(displayed);
+        m_protocolStatusLabel->setToolTip(value);
+        m_protocolStatusLabel->setAccessibleDescription(value);
+    };
+
+    if (immediate) {
+        m_protocolStatusTimer.stop();
+        m_pendingProtocolStatusText.clear();
+        applyText(text);
+        return;
+    }
+    if (text == m_lastProtocolStatusText && m_pendingProtocolStatusText.isEmpty()) {
+        return;
+    }
+    if (!m_protocolStatusTimer.isActive()) {
+        m_pendingProtocolStatusText.clear();
+        applyText(text);
+        m_protocolStatusTimer.start();
+    } else {
+        m_pendingProtocolStatusText = text;
+    }
+}
+
+void WorkbenchPage::flushPendingProtocolStatus()
+{
+    if (m_pendingProtocolStatusText.isEmpty()) {
+        return;
+    }
+    const QString text = m_pendingProtocolStatusText;
+    m_pendingProtocolStatusText.clear();
+    if (text == m_lastProtocolStatusText || !m_protocolStatusLabel) {
+        return;
+    }
+    m_lastProtocolStatusText = text;
+    const QString displayed =
+        m_protocolStatusLabel->isVisible() && m_protocolStatusLabel->width() > 24
+            ? m_protocolStatusLabel->fontMetrics().elidedText(text, Qt::ElideRight, m_protocolStatusLabel->width())
+            : text;
+    m_protocolStatusLabel->setText(displayed);
+    m_protocolStatusLabel->setToolTip(text);
+    m_protocolStatusLabel->setAccessibleDescription(text);
+}
+
+QString WorkbenchPage::protocolParseSourceLabel(const QByteArray &data, bool receivedAsStream)
+{
     if (!m_protocolEnabledCheck || !m_protocolEnabledCheck->isChecked() || m_protocolTemplates.isEmpty()) {
+        // Keep the latest frame even while the editor is closed, so it is ready
+        // when the editor opens.
+        if (m_protocolTemplateWindow) {
+            m_protocolTemplateWindow->setLastFrame(data);
+        }
         return {};
     }
 
     // Parse with the saved template; unsaved editor changes apply once saved.
     const AppProtocol::ProtocolTemplate item = selectedProtocolTemplate();
-    const AppProtocol::ParseResult result = AppProtocol::parseFrame(data, item);
-    if (!result.ok) {
-        if (m_protocolStatusLabel) {
-            m_protocolStatusLabel->setText(AppI18n::text("协议解析失败：%1").arg(result.errorMessage));
+    if (item.format == AppProtocol::FrameFormat::Text) {
+        if (receivedAsStream) {
+            const QList<AppProtocol::DecodedFrame> frames =
+                AppProtocol::takeFrames(m_rxProtocolLabelBuffer, data, item, true);
+            if (!frames.isEmpty()) {
+                m_protocolParsedFrameCount += frames.size();
+                const AppProtocol::DecodedFrame &lastFrame = frames.last();
+                if (m_protocolTemplateWindow) {
+                    m_protocolTemplateWindow->setLastFrame(lastFrame.bytes);
+                }
+                const QString statusText = m_protocolErrorFrameCount > 0 ? AppI18n::text("%1 · 累计 %2 帧（错误 %3）")
+                                                                               .arg(lastFrame.parsed.summary)
+                                                                               .arg(m_protocolParsedFrameCount)
+                                                                               .arg(m_protocolErrorFrameCount)
+                                                                         : AppI18n::text("%1 · 累计 %2 帧")
+                                                                               .arg(lastFrame.parsed.summary)
+                                                                               .arg(m_protocolParsedFrameCount);
+                setProtocolStatusText(statusText);
+
+                QString label = item.name;
+                if (lastFrame.parsed.checksumChecked) {
+                    label += lastFrame.parsed.checksumValid ? QStringLiteral(" OK") : QStringLiteral(" ERR");
+                }
+                if (frames.size() > 1) {
+                    label += QStringLiteral(" (+%1)").arg(frames.size() - 1);
+                }
+                return label;
+            }
+            if (m_protocolParsedFrameCount == 0 && m_protocolErrorFrameCount == 0) {
+                setProtocolStatusText(AppI18n::text("等待完整协议帧…"));
+            }
+            return {};
+        }
+
+        if (m_protocolTemplateWindow) {
+            m_protocolTemplateWindow->setLastFrame(data);
+        }
+        const AppProtocol::ParseResult result = AppProtocol::parseFrame(data, item);
+        if (!result.ok) {
+            ++m_protocolErrorFrameCount;
+            setProtocolStatusText(AppI18n::text("协议解析失败：%1").arg(result.errorMessage));
+            return {};
+        }
+        if (result.checksumChecked && !result.checksumValid) {
+            ++m_protocolErrorFrameCount;
+        } else {
+            ++m_protocolParsedFrameCount;
+        }
+        const QString statusText =
+            m_protocolErrorFrameCount > 0
+                ? AppI18n::text("%1 · 累计 %2 帧（错误 %3）")
+                      .arg(result.summary)
+                      .arg(m_protocolParsedFrameCount)
+                      .arg(m_protocolErrorFrameCount)
+                : AppI18n::text("%1 · 累计 %2 帧").arg(result.summary).arg(m_protocolParsedFrameCount);
+        setProtocolStatusText(statusText);
+
+        QString label = item.name;
+        if (result.checksumChecked) {
+            label += result.checksumValid ? QStringLiteral(" OK") : QStringLiteral(" ERR");
+        }
+        return label;
+    }
+
+    if (receivedAsStream && (item.lengthSize > 0 || item.payloadLength > 0)) {
+        m_rxProtocolLabelBuffer.append(data);
+        if (m_rxProtocolLabelBuffer.size() > 65536 * 2) {
+            m_rxProtocolLabelBuffer = m_rxProtocolLabelBuffer.right(65536);
+        }
+
+        AppProtocol::ParseResult lastGood;
+        int goodCountInChunk = 0;
+        AppProtocol::ParseResult lastBad;
+        bool hasBadInChunk = false;
+
+        while (!m_rxProtocolLabelBuffer.isEmpty()) {
+            if (!item.header.isEmpty()) {
+                const int headerIndex = m_rxProtocolLabelBuffer.indexOf(item.header);
+                if (headerIndex < 0) {
+                    const int keep = qMax(0, static_cast<int>(item.header.size()) - 1);
+                    m_rxProtocolLabelBuffer = keep > 0 ? m_rxProtocolLabelBuffer.right(keep) : QByteArray();
+                    break;
+                }
+                if (headerIndex > 0) {
+                    m_rxProtocolLabelBuffer.remove(0, headerIndex);
+                }
+            }
+
+            if (item.lengthSize > 0 &&
+                m_rxProtocolLabelBuffer.size() <
+                    qMax<qint64>(item.header.size(), qint64(item.lengthOffset) + item.lengthSize)) {
+                break;
+            }
+
+            const AppProtocol::FrameLayout layout = AppProtocol::frameLayout(m_rxProtocolLabelBuffer, item);
+            if (layout.frameLength <= 0 || layout.frameLength > 65536) {
+                ++m_protocolErrorFrameCount;
+                m_rxProtocolLabelBuffer.remove(0, 1);
+                continue;
+            }
+            if (m_rxProtocolLabelBuffer.size() < layout.frameLength) {
+                break;
+            }
+
+            const QByteArray candidate = m_rxProtocolLabelBuffer.left(static_cast<int>(layout.frameLength));
+            const AppProtocol::ParseResult parsed = AppProtocol::parseFrame(candidate, item);
+            if (parsed.ok && (!parsed.checksumChecked || parsed.checksumValid)) {
+                ++m_protocolParsedFrameCount;
+                if (m_protocolTemplateWindow) {
+                    m_protocolTemplateWindow->setLastFrame(candidate);
+                }
+                lastGood = parsed;
+                ++goodCountInChunk;
+                m_rxProtocolLabelBuffer.remove(0, parsed.frameLength);
+            } else {
+                ++m_protocolErrorFrameCount;
+                lastBad = parsed;
+                hasBadInChunk = true;
+                m_rxProtocolLabelBuffer.remove(0, 1);
+            }
+        }
+
+        if (goodCountInChunk > 0) {
+            const QString statusText =
+                m_protocolErrorFrameCount > 0
+                    ? AppI18n::text("%1 · 累计 %2 帧（错误 %3）")
+                          .arg(lastGood.summary)
+                          .arg(m_protocolParsedFrameCount)
+                          .arg(m_protocolErrorFrameCount)
+                    : AppI18n::text("%1 · 累计 %2 帧").arg(lastGood.summary).arg(m_protocolParsedFrameCount);
+            setProtocolStatusText(statusText);
+
+            const QString command = lastGood.command.isEmpty() ? QStringLiteral("-") : bytesToHex(lastGood.command);
+            QString label = AppI18n::text("协议 CMD %1").arg(command);
+            if (lastGood.checksumChecked) {
+                label += QStringLiteral(" OK");
+            }
+            if (goodCountInChunk > 1) {
+                label += QStringLiteral(" (+%1)").arg(goodCountInChunk - 1);
+            }
+            return label;
+        }
+
+        if (hasBadInChunk) {
+            setProtocolStatusText(lastBad.ok ? lastBad.summary
+                                             : AppI18n::text("协议解析失败：%1").arg(lastBad.errorMessage));
+            if (lastBad.ok && lastBad.checksumChecked && !lastBad.checksumValid) {
+                const QString command = lastBad.command.isEmpty() ? QStringLiteral("-") : bytesToHex(lastBad.command);
+                return AppI18n::text("协议 CMD %1").arg(command) + QStringLiteral(" ERR");
+            }
+            return {};
+        }
+
+        if (m_protocolParsedFrameCount == 0 && m_protocolErrorFrameCount == 0) {
+            setProtocolStatusText(AppI18n::text("等待完整协议帧…"));
         }
         return {};
     }
 
-    if (m_protocolStatusLabel) {
-        m_protocolStatusLabel->setText(result.summary);
+    if (m_protocolTemplateWindow) {
+        m_protocolTemplateWindow->setLastFrame(data);
     }
+    const AppProtocol::ParseResult result = AppProtocol::parseFrame(data, item);
+    if (!result.ok) {
+        ++m_protocolErrorFrameCount;
+        setProtocolStatusText(AppI18n::text("协议解析失败：%1").arg(result.errorMessage));
+        return {};
+    }
+
+    if (result.checksumChecked && !result.checksumValid) {
+        ++m_protocolErrorFrameCount;
+    } else {
+        ++m_protocolParsedFrameCount;
+    }
+    const QString statusText =
+        m_protocolErrorFrameCount > 0
+            ? AppI18n::text("%1 · 累计 %2 帧（错误 %3）")
+                  .arg(result.summary)
+                  .arg(m_protocolParsedFrameCount)
+                  .arg(m_protocolErrorFrameCount)
+            : AppI18n::text("%1 · 累计 %2 帧").arg(result.summary).arg(m_protocolParsedFrameCount);
+    setProtocolStatusText(statusText);
 
     const QString command = result.command.isEmpty() ? QStringLiteral("-") : bytesToHex(result.command);
     QString label = AppI18n::text("协议 CMD %1").arg(command);

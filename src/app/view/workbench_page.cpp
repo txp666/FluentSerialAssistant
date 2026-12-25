@@ -34,9 +34,21 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
         flushPendingLines();
         if (m_countersDirty) {
             updateCounters();
+            if (m_pauseCheck && m_pauseCheck->isChecked()) {
+                updateTerminalFollowButton();
+            }
         }
     });
     m_flushTimer.start(FlushIntervalMs);
+    if (m_terminalFollowButton) {
+        disconnect(m_terminalFollowButton, &PushButton::clicked, this, nullptr);
+        connect(m_terminalFollowButton, &PushButton::clicked, this, [this]() {
+            if (m_pauseCheck && m_pauseCheck->isChecked()) {
+                m_pauseCheck->setChecked(false);
+            }
+            resumeTerminalFollow(true);
+        });
+    }
     connect(&m_loopTimer, &QTimer::timeout, this, [this]() {
         // A failed send fails again at every interval, so report it once and
         // stop the loop.
@@ -45,7 +57,31 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
         }
     });
     m_reconnectTimer.setInterval(ReconnectIntervalMs);
-    connect(&m_reconnectTimer, &QTimer::timeout, this, &WorkbenchPage::attemptReconnect);
+    connect(&m_reconnectTimer, &QTimer::timeout, this, [this]() {
+        const bool wasActive = m_reconnectTimer.isActive();
+        attemptReconnect();
+        if (wasActive != m_reconnectTimer.isActive()) {
+            emit sessionSummaryChanged();
+        }
+    });
+    connect(&m_receiveCaptureWriter, &AsyncFileWriter::writeFailed, this, [this](const QString &error) {
+        if (m_saveReceiveCheck) {
+            const QSignalBlocker blocker(m_saveReceiveCheck);
+            m_saveReceiveCheck->setChecked(false);
+        }
+        AppSettings().setValue(QStringLiteral("receive/saveToFile"), false);
+        closeReceiveCapture();
+        showError(AppI18n::text("接收保存失败"), error.isEmpty() ? AppI18n::text("写入不完整") : error);
+    });
+    connect(&m_autoLogWriter, &AsyncFileWriter::writeFailed, this, [this](const QString &error) {
+        if (m_autoLogCheck) {
+            const QSignalBlocker blocker(m_autoLogCheck);
+            m_autoLogCheck->setChecked(false);
+        }
+        AppSettings().setValue(QStringLiteral("log/enabled"), false);
+        closeAutoLog();
+        showError(AppI18n::text("自动日志失败"), error.isEmpty() ? AppI18n::text("写入不完整") : error);
+    });
     m_statsTimer.setInterval(1000);
     connect(&m_statsTimer, &QTimer::timeout, this, &WorkbenchPage::updateRateStats);
     m_fileSendTimer.setSingleShot(true);
@@ -54,6 +90,9 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
     connect(&m_macroTimer, &QTimer::timeout, this, &WorkbenchPage::handleMacroTimer);
     m_rxFrameIdleTimer.setSingleShot(true);
     connect(&m_rxFrameIdleTimer, &QTimer::timeout, this, &WorkbenchPage::flushRxFrameBuffer);
+    m_protocolStatusTimer.setSingleShot(true);
+    m_protocolStatusTimer.setInterval(150);
+    connect(&m_protocolStatusTimer, &QTimer::timeout, this, &WorkbenchPage::flushPendingProtocolStatus);
     connect(ThemeManager::instance(), &ThemeManager::effectiveThemeChanged, this, [this]() { renderTerminal(); });
     connect(FluentConfig::instance(), &FluentConfig::localeNameChanged, this, [this]() {
         updateConnectionUi(m_serial.isOpen());
@@ -104,18 +143,29 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
     updateRateStats();
     updateHistoryCombo();
 
-    if (allowAutoOpen && m_autoOpenCheck && m_autoOpenCheck->isChecked() && !currentSerialConfig().portName.isEmpty()) {
+    if (allowAutoOpen && m_autoOpenCheck && m_autoOpenCheck->isChecked()) {
         const QString autoOpenPort = currentSerialConfig().portName;
-        QTimer::singleShot(250, this, [this, autoOpenPort]() {
-            if (!m_serial.isOpen() && currentSerialConfig().portName == autoOpenPort) {
-                onConnectClicked();
-            }
-        });
+        if (!autoOpenPort.isEmpty()) {
+            QTimer::singleShot(250, this, [this, autoOpenPort]() {
+                if (!m_serial.isOpen() && currentSerialConfig().portName == autoOpenPort) {
+                    onConnectClicked();
+                }
+            });
+        } else if (!m_missingPortName.isEmpty()) {
+            const QString missingPort = m_missingPortName;
+            QTimer::singleShot(250, this, [this, missingPort]() {
+                if (!m_serial.isOpen() && m_missingPortName == missingPort) {
+                    showInfo(AppI18n::text("端口离线"),
+                             AppI18n::text("上次连接的端口 %1 当前未接入，已避免误连其他串口").arg(missingPort));
+                }
+            });
+        }
     }
     openWorkbenchPages().append(this);
 }
 WorkbenchPage::~WorkbenchPage()
 {
+    blockSignals(true);
     openWorkbenchPages().removeAll(this);
     const auto plotWindows = m_quickPlotWindows;
     m_quickPlotWindows.clear();
@@ -139,20 +189,19 @@ WorkbenchPage::~WorkbenchPage()
         }
     }
     m_fileSendTimer.stop();
+    m_fileSendWaitingForDrain = false;
     if (m_fileSendFile.isOpen()) {
         m_fileSendFile.close();
     }
     m_reconnectTimer.stop();
     m_macroTimer.stop();
+    m_protocolStatusTimer.stop();
     closeAutoLog();
     closeReceiveCapture();
     m_serial.closePort();
 }
 
-void WorkbenchPage::reloadTerminalColors()
-{
-    applyTerminalColorConfig(AppTerminal::loadColorConfig());
-}
+void WorkbenchPage::reloadTerminalColors() { applyTerminalColorConfig(AppTerminal::loadColorConfig()); }
 
 void WorkbenchPage::publishSharedList(SharedList list) const
 {
@@ -192,7 +241,7 @@ void WorkbenchPage::reloadSharedList(SharedList list)
         }
         const int row = m_macroList ? m_macroList->currentRow() : -1;
         const MacroStep selected = row >= 0 && row < m_macroSteps.size() ? m_macroSteps.at(row) : MacroStep();
-        loadMacroSteps();
+        loadMacroSteps(false);
         int selectedRow = -1;
         for (int index = 0; row >= 0 && index < m_macroSteps.size(); ++index) {
             const MacroStep &step = m_macroSteps.at(index);
@@ -205,11 +254,6 @@ void WorkbenchPage::reloadSharedList(SharedList list)
             }
         }
         updateMacroTable(selectedRow);
-        if (selectedRow < 0 && m_macroList) {
-            const QSignalBlocker blocker(m_macroList);
-            m_macroList->setCurrentRow(-1);
-            updateMacroActionState();
-        }
         break;
     }
     case SharedList::AutoReplyRules: {

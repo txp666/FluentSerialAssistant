@@ -55,7 +55,7 @@ class QuickPlotWindow : public QWidget
     struct PlotRow
     {
         QDateTime timestamp;
-        int sample = 0;
+        qint64 sample = 0;
         QVector<double> values;
     };
 
@@ -80,7 +80,9 @@ class QuickPlotWindow : public QWidget
     void applyChannelTransform(double scale, double offset);
     double transformedValue(int channel, double value) const;
     void rebuildPlot(int channel);
+    void scheduleStatusUpdate(bool immediate = false);
     void updateStatus();
+    void updatePauseButtonMetrics();
     void updateProtocolName();
     void setPlottingActive(bool active);
     void setPaused(bool paused);
@@ -101,6 +103,7 @@ class QuickPlotWindow : public QWidget
     QWidget *m_channelSettings = nullptr;
     QWidget *m_channelPanel = nullptr;
     QTimer *m_channelValueTimer = nullptr;
+    QTimer *m_statusTimer = nullptr;
     QVector<QString> m_channelNames;
     QVector<double> m_latestValues;
     QHash<QString, ChannelTransform> m_channelTransforms;
@@ -109,12 +112,15 @@ class QuickPlotWindow : public QWidget
     QList<AppProtocol::ProtocolTemplate> m_protocolTemplates;
     AppProtocol::ProtocolTemplate m_protocolTemplate;
     QByteArray m_frameBuffer;
+    QString m_textLineBuffer;
     int m_channelCount = 0;
-    int m_nextSample = 0;
+    qint64 m_nextSample = 0;
     int m_plotRefreshRate = 0;
     bool m_paused = false;
     bool m_plottingActive = false;
     bool m_channelsLimited = false;
+    bool m_lastStatusChannelsLimited = false;
+    bool m_statusDirty = false;
     bool m_hasProtocolTemplate = false;
     bool m_followTemplateFields = false;
 };

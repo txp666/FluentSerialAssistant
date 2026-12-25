@@ -71,9 +71,8 @@ void WorkbenchPage::updateMacroTable(int selectedRow)
         m_macroList->addItem(item);
     }
 
-    if (!m_macroSteps.isEmpty()) {
-        const int row = qBound(0, selectedRow >= 0 ? selectedRow : m_macroList->currentRow(), m_macroSteps.size() - 1);
-        m_macroList->setCurrentRow(row);
+    if (selectedRow >= 0 && selectedRow < m_macroSteps.size()) {
+        m_macroList->setCurrentRow(selectedRow);
     }
     updateMacroActionState();
 }
@@ -114,9 +113,13 @@ void WorkbenchPage::updateMacroActionState()
     }
     if (m_macroSaveButton) {
         m_macroSaveButton->setEnabled(canEdit);
+        m_macroSaveButton->setText(hasCurrent ? AppI18n::text("保存") : AppI18n::text("添加"));
     }
-    if (m_macroLoadButton) {
-        m_macroLoadButton->setEnabled(canEdit && hasCurrent);
+    if (m_macroNewButton) {
+        m_macroNewButton->setEnabled(canEdit);
+    }
+    if (m_macroCopyButton) {
+        m_macroCopyButton->setEnabled(canEdit && hasCurrent);
     }
     if (m_macroDeleteButton) {
         m_macroDeleteButton->setEnabled(canEdit && hasCurrent);
@@ -142,6 +145,39 @@ void WorkbenchPage::updateMacroActionState()
     if (m_macroExportButton) {
         m_macroExportButton->setEnabled(!m_macroResults.isEmpty());
     }
+}
+
+void WorkbenchPage::startNewMacroStep()
+{
+    if (m_macroRunning) {
+        return;
+    }
+    m_macroList->setCurrentRow(-1);
+    m_macroNameEdit->clear();
+    m_macroModeCombo->setCurrentIndex(0);
+    m_macroLineEndingCombo->setCurrentIndex(0);
+    m_macroPayloadEdit->clear();
+    m_macroExpectedEdit->clear();
+    m_macroResponseModeCombo->setCurrentIndex(0);
+    setNumberEditValue(m_macroTimeoutEdit, 1000, 1, 600000);
+    setNumberEditValue(m_macroDelayEdit, 0, 0, 600000);
+    updateMacroActionState();
+    m_macroNameEdit->setFocus();
+}
+
+void WorkbenchPage::copySelectedMacroStep()
+{
+    const int row = m_macroList ? m_macroList->currentRow() : -1;
+    if (row < 0 || row >= m_macroSteps.size() || m_macroRunning) {
+        return;
+    }
+
+    applyMacroStep(row);
+    m_macroList->setCurrentRow(-1);
+    m_macroNameEdit->setText(AppI18n::text("%1 副本").arg(macroStepName(m_macroSteps.at(row).name, row)));
+    updateMacroActionState();
+    m_macroNameEdit->setFocus();
+    m_macroNameEdit->selectAll();
 }
 
 void WorkbenchPage::applyMacroStep(int row)
@@ -201,13 +237,16 @@ void WorkbenchPage::saveCurrentMacroStep()
     int row = m_macroList ? m_macroList->currentRow() : -1;
     if (row >= 0 && row < m_macroSteps.size()) {
         m_macroSteps[row] = step;
+        updateMacroTable(row);
+        applyMacroStep(row);
     } else {
         m_macroSteps.append(step);
         row = m_macroSteps.size() - 1;
+        updateMacroTable(-1);
+        m_macroList->scrollToItem(m_macroList->item(row));
+        startNewMacroStep();
     }
 
-    updateMacroTable(row);
-    applyMacroStep(row);
     saveMacroSteps();
     showSuccess(AppI18n::text("已保存宏步骤"), macroStepName(step.name, row));
 }
@@ -222,6 +261,11 @@ void WorkbenchPage::removeSelectedMacroStep()
     const QString name = macroStepName(m_macroSteps.at(row).name, row);
     m_macroSteps.removeAt(row);
     updateMacroTable(qMin(row, m_macroSteps.size() - 1));
+    if (m_macroSteps.isEmpty()) {
+        startNewMacroStep();
+    } else {
+        applyMacroStep(m_macroList->currentRow());
+    }
     saveMacroSteps();
     showInfo(AppI18n::text("已删除宏步骤"), name);
 }
@@ -243,6 +287,9 @@ void WorkbenchPage::startMacroSequence()
 {
     if (!m_serial.isOpen()) {
         showWarning(AppI18n::text("无法运行宏命令"), AppI18n::text("请先连接串口"));
+        return;
+    }
+    if (rejectIfFileSendActive(AppI18n::text("无法运行宏命令"))) {
         return;
     }
     if (m_macroSteps.isEmpty()) {
@@ -349,18 +396,8 @@ void WorkbenchPage::runMacroCurrentStep()
         return;
     }
 
-    bool checksumOk = false;
-    QString checksumError;
-    const QByteArray output = payloadWithOptionalChecksum(payload, step.lineEnding, &checksumOk, &checksumError);
-    if (!checksumOk) {
-        m_macroResults.append(result);
-        m_macroActiveResult = m_macroResults.size() - 1;
-        completeMacroStep(false, checksumError);
-        return;
-    }
-
     QString error;
-    if (!m_serial.writeData(output, &error)) {
+    if (!m_serial.writeData(payload, &error)) {
         m_macroResults.append(result);
         m_macroActiveResult = m_macroResults.size() - 1;
         completeMacroStep(false, error);
@@ -372,9 +409,9 @@ void WorkbenchPage::runMacroCurrentStep()
     historyItem.payload = step.payload;
     historyItem.lineEnding = step.lineEnding;
     addSendHistory(historyItem);
-    appendRecord(RecordDirection::Tx, output);
+    appendRecord(RecordDirection::Tx, payload);
 
-    result.txBytes = output;
+    result.txBytes = payload;
     m_macroResults.append(result);
     m_macroActiveResult = m_macroResults.size() - 1;
 
@@ -531,27 +568,27 @@ bool WorkbenchPage::macroResponseMatches(const MacroStep &step, const QByteArray
     return decoded.contains(step.expectedResponse);
 }
 
-void WorkbenchPage::loadMacroSteps()
+void WorkbenchPage::loadMacroSteps(bool applySelection)
 {
     m_macroSteps.clear();
     AppSettings settings;
     const QByteArray json = settings.value(QStringLiteral("macro/steps")).toString().toUtf8();
     if (json.isEmpty()) {
-        updateMacroTable();
+        updateMacroTable(-1);
         return;
     }
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(json, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        updateMacroTable();
+        updateMacroTable(-1);
         return;
     }
 
     const QJsonObject root = document.object();
     if (root.value(QStringLiteral("version")).toInt() != MacroStepSchemaVersion ||
         !root.value(QStringLiteral("steps")).isArray()) {
-        updateMacroTable();
+        updateMacroTable(-1);
         return;
     }
 
@@ -577,7 +614,10 @@ void WorkbenchPage::loadMacroSteps()
         }
         m_macroSteps.append(step);
     }
-    updateMacroTable();
+    updateMacroTable(m_macroSteps.isEmpty() ? -1 : 0);
+    if (applySelection && m_macroList && m_macroList->currentRow() >= 0) {
+        applyMacroStep(m_macroList->currentRow());
+    }
 }
 
 void WorkbenchPage::saveMacroSteps() const

@@ -330,6 +330,9 @@ bool WorkbenchPage::sendScriptPayload(const QString &payloadText, const QString 
         }
         return false;
     }
+    if (rejectIfFileSendActive(QString(), error)) {
+        return false;
+    }
 
     QByteArray payload;
     if (mode == QStringLiteral("hex")) {
@@ -362,19 +365,8 @@ bool WorkbenchPage::sendScriptPayload(const QString &payloadText, const QString 
         return false;
     }
 
-    bool checksumOk = false;
-    QString checksumError;
-    const QByteArray output =
-        payloadWithOptionalChecksum(payload, normalizedScriptLineEnding(lineEndingKey), &checksumOk, &checksumError);
-    if (!checksumOk) {
-        if (error) {
-            *error = checksumError;
-        }
-        return false;
-    }
-
     QString writeError;
-    if (!m_serial.writeData(output, &writeError)) {
+    if (!m_serial.writeData(payload, &writeError)) {
         if (error) {
             *error = writeError;
         }
@@ -386,8 +378,8 @@ bool WorkbenchPage::sendScriptPayload(const QString &payloadText, const QString 
     historyItem.payload = payloadText;
     historyItem.lineEnding = normalizedScriptLineEnding(lineEndingKey);
     addSendHistory(historyItem);
-    appendRecord(RecordDirection::Tx, output, true, AppI18n::text("脚本"));
-    appendScriptLog(AppI18n::text("脚本发送 %1").arg(formatBytes(output.size())));
+    appendRecord(RecordDirection::Tx, payload, true, AppI18n::text("脚本"));
+    appendScriptLog(AppI18n::text("脚本发送 %1").arg(formatBytes(payload.size())));
     return true;
 }
 

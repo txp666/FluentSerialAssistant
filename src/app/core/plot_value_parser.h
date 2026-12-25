@@ -18,7 +18,8 @@ enum class Protocol
     Delimited,
     KeyValue,
     Json,
-    Binary
+    Binary,
+    JustFloat
 };
 
 enum class BinarySource
@@ -66,6 +67,7 @@ struct ParserConfig
     QStringList fields;
     BinarySource binarySource = BinarySource::Frame;
     QVector<BinaryField> binaryFields;
+    bool lineBuffered = false;
 };
 
 struct PlotValue
@@ -88,6 +90,8 @@ bool byteOrderFromKey(const QString &key, ByteOrder *byteOrder);
 
 bool parserConfigFromJson(const QJsonObject &object, ParserConfig *config, QString *error);
 QJsonObject parserConfigToJson(const ParserConfig &config);
+QByteArray justFloatTail();
+QVector<QByteArray> takeJustFloatFrames(QByteArray &buffer, const QByteArray &bytes, bool stream);
 QVector<PlotSample> extractSamples(const ParserConfig &config, const QString &text, const QByteArray &frame = {},
                                    const QByteArray &payload = {});
 

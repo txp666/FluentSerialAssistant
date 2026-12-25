@@ -4,6 +4,7 @@
 #include <QtCore/QJsonObject>
 #include <QtTest/QTest>
 
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -63,7 +64,8 @@ class PlotValueParserTest : public QObject
         const auto samples = AppPlot::extractSamples(parser(Protocol::Numbers),
                                                      QStringLiteral("t=1.5, -2e3 and .5\r\nfoo 7\n\n1e999 2"));
         QCOMPARE(samples.size(), 3);
-        QCOMPARE(names(samples.at(0)), QStringList({QStringLiteral("CH1"), QStringLiteral("CH2"), QStringLiteral("CH3")}));
+        QCOMPARE(names(samples.at(0)),
+                 QStringList({QStringLiteral("CH1"), QStringLiteral("CH2"), QStringLiteral("CH3")}));
         QCOMPARE(values(samples.at(0)), QVector<double>({1.5, -2000.0, 0.5}));
         QCOMPARE(values(samples.at(1)), QVector<double>({7.0}));
         // A number too large for a double is dropped.
@@ -123,9 +125,9 @@ class PlotValueParserTest : public QObject
 
     void fieldFiltersIgnoreCaseAndSpacing()
     {
-        const auto named =
-            AppPlot::extractSamples(parser(Protocol::KeyValue, {QStringLiteral("Motor  Speed"), QStringLiteral("TEMPERATURE")}),
-                                    QStringLiteral("temperature=1 humidity=2 motor speed=3\nhumidity=4"));
+        const auto named = AppPlot::extractSamples(
+            parser(Protocol::KeyValue, {QStringLiteral("Motor  Speed"), QStringLiteral("TEMPERATURE")}),
+            QStringLiteral("temperature=1 humidity=2 motor speed=3\nhumidity=4"));
         // The second line has no selected field, so it is not a sample.
         QCOMPARE(named.size(), 1);
         QCOMPARE(names(named.first()), QStringList({QStringLiteral("temperature"), QStringLiteral("motor speed")}));
@@ -156,8 +158,7 @@ class PlotValueParserTest : public QObject
         QCOMPARE(names(lines.at(1)), QStringList({QStringLiteral("CH1"), QStringLiteral("CH2")}));
         QCOMPARE(values(lines.at(1)), QVector<double>({5.0, 6.0}));
 
-        const auto filtered =
-            AppPlot::extractSamples(parser(Protocol::Json, {QStringLiteral("B.C[0]")}), document);
+        const auto filtered = AppPlot::extractSamples(parser(Protocol::Json, {QStringLiteral("B.C[0]")}), document);
         QCOMPARE(names(filtered.first()), QStringList({QStringLiteral("b.c[0]")}));
     }
 
@@ -180,9 +181,9 @@ class PlotValueParserTest : public QObject
         const auto samples = AppPlot::extractSamples(config, QString(), frame);
         QCOMPARE(samples.size(), 1);
         // A field that does not fit in the frame is left out.
-        QCOMPARE(names(samples.first()), QStringList({QStringLiteral("u16"), QStringLiteral("i16"),
-                                                      QStringLiteral("f32"), QStringLiteral("i8"),
-                                                      QStringLiteral("u64")}));
+        QCOMPARE(names(samples.first()),
+                 QStringList({QStringLiteral("u16"), QStringLiteral("i16"), QStringLiteral("f32"), QStringLiteral("i8"),
+                              QStringLiteral("u64")}));
         QCOMPARE(values(samples.first()), QVector<double>({4660.0, 0.0, 1.5, -128.0, 258.0}));
     }
 
@@ -192,8 +193,7 @@ class PlotValueParserTest : public QObject
         config.binaryFields = {binaryField(QStringLiteral("value"), 0, BinaryType::UInt8)};
         const QByteArray frame = QByteArray::fromHex("AA5507");
         const QByteArray payload = QByteArray::fromHex("07");
-        QCOMPARE(values(AppPlot::extractSamples(config, QString(), frame, payload).first()),
-                 QVector<double>({170.0}));
+        QCOMPARE(values(AppPlot::extractSamples(config, QString(), frame, payload).first()), QVector<double>({170.0}));
         config.binarySource = AppPlot::BinarySource::Payload;
         QCOMPARE(values(AppPlot::extractSamples(config, QString(), frame, payload).first()), QVector<double>({7.0}));
     }
@@ -233,9 +233,9 @@ class PlotValueParserTest : public QObject
             QVERIFY2(AppPlot::protocolFromKey(key, &protocol), qPrintable(key));
             QCOMPARE(AppPlot::protocolKey(protocol), key);
         }
-        for (BinaryType type : {BinaryType::UInt8, BinaryType::Int8, BinaryType::UInt16, BinaryType::Int16,
-                                BinaryType::UInt32, BinaryType::Int32, BinaryType::UInt64, BinaryType::Int64,
-                                BinaryType::Float32, BinaryType::Float64}) {
+        for (BinaryType type :
+             {BinaryType::UInt8, BinaryType::Int8, BinaryType::UInt16, BinaryType::Int16, BinaryType::UInt32,
+              BinaryType::Int32, BinaryType::UInt64, BinaryType::Int64, BinaryType::Float32, BinaryType::Float64}) {
             BinaryType parsed = BinaryType::UInt8;
             QVERIFY(AppPlot::binaryTypeFromKey(AppPlot::binaryTypeKey(type), &parsed));
             QCOMPARE(parsed, type);
@@ -248,8 +248,9 @@ class PlotValueParserTest : public QObject
     {
         AppPlot::ParserConfig config = parser(Protocol::Binary, {QStringLiteral("a"), QStringLiteral("motor speed")});
         config.binarySource = AppPlot::BinarySource::Payload;
-        config.binaryFields = {binaryField(QStringLiteral("a"), 1, BinaryType::Float64, ByteOrder::BigEndian, 0.25, -3.0),
-                               binaryField(QStringLiteral("motor speed"), 0, BinaryType::Int8)};
+        config.binaryFields = {
+            binaryField(QStringLiteral("a"), 1, BinaryType::Float64, ByteOrder::BigEndian, 0.25, -3.0),
+            binaryField(QStringLiteral("motor speed"), 0, BinaryType::Int8)};
         AppPlot::ParserConfig restored;
         QString error;
         QVERIFY2(AppPlot::parserConfigFromJson(AppPlot::parserConfigToJson(config), &restored, &error),
@@ -278,18 +279,17 @@ class PlotValueParserTest : public QObject
         QCOMPARE(config.binarySource, AppPlot::BinarySource::Frame);
         QVERIFY(config.binaryFields.isEmpty());
 
-        const QJsonObject aliases{
-            {QStringLiteral("protocol"), QStringLiteral(" Key-Value ")},
-            {QStringLiteral("fields"),
-             QJsonArray{QStringLiteral("Temp"), QStringLiteral("temp"), QStringLiteral(" motor   speed ")}},
-            {QStringLiteral("binaryFields"),
-             QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral(" a  b ")},
-                                    {QStringLiteral("byteOffset"), 2},
-                                    {QStringLiteral("type"), QStringLiteral("UINT16")},
-                                    {QStringLiteral("byteOrder"), QStringLiteral("BE")}},
-                        QJsonObject{{QStringLiteral("name"), QStringLiteral("f")},
-                                    {QStringLiteral("byteOffset"), 0},
-                                    {QStringLiteral("type"), QStringLiteral("double")}}}}};
+        const QJsonObject aliases{{QStringLiteral("protocol"), QStringLiteral(" Key-Value ")},
+                                  {QStringLiteral("fields"), QJsonArray{QStringLiteral("Temp"), QStringLiteral("temp"),
+                                                                        QStringLiteral(" motor   speed ")}},
+                                  {QStringLiteral("binaryFields"),
+                                   QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral(" a  b ")},
+                                                          {QStringLiteral("byteOffset"), 2},
+                                                          {QStringLiteral("type"), QStringLiteral("UINT16")},
+                                                          {QStringLiteral("byteOrder"), QStringLiteral("BE")}},
+                                              QJsonObject{{QStringLiteral("name"), QStringLiteral("f")},
+                                                          {QStringLiteral("byteOffset"), 0},
+                                                          {QStringLiteral("type"), QStringLiteral("double")}}}}};
         QVERIFY2(AppPlot::parserConfigFromJson(aliases, &config, &error), qPrintable(error));
         QCOMPARE(config.protocol, Protocol::KeyValue);
         // Field names are trimmed and duplicates differing only in case are dropped.
@@ -317,18 +317,18 @@ class PlotValueParserTest : public QObject
         };
         QTest::newRow("protocol") << QJsonObject{{QStringLiteral("protocol"), QStringLiteral("xml")}}
                                   << QStringLiteral("xml");
-        QTest::newRow("fields not array") << QJsonObject{{QStringLiteral("fields"), QStringLiteral("temp")}}
-                                          << QStringLiteral("fields");
+        QTest::newRow("fields not array")
+            << QJsonObject{{QStringLiteral("fields"), QStringLiteral("temp")}} << QStringLiteral("fields");
         QTest::newRow("blank field") << QJsonObject{{QStringLiteral("fields"), QJsonArray{QStringLiteral(" ")}}}
                                      << QStringLiteral("fields");
         QTest::newRow("numeric field") << QJsonObject{{QStringLiteral("fields"), QJsonArray{1}}}
                                        << QStringLiteral("fields");
         QTest::newRow("source") << QJsonObject{{QStringLiteral("binarySource"), QStringLiteral("body")}}
                                 << QStringLiteral("body");
-        QTest::newRow("binary fields not array") << QJsonObject{{QStringLiteral("binaryFields"), QJsonObject()}}
-                                                 << QStringLiteral("binaryFields");
-        QTest::newRow("binary field not object") << QJsonObject{{QStringLiteral("binaryFields"), QJsonArray{1}}}
-                                                 << QStringLiteral("binaryFields");
+        QTest::newRow("binary fields not array")
+            << QJsonObject{{QStringLiteral("binaryFields"), QJsonObject()}} << QStringLiteral("binaryFields");
+        QTest::newRow("binary field not object")
+            << QJsonObject{{QStringLiteral("binaryFields"), QJsonArray{1}}} << QStringLiteral("binaryFields");
         QTest::newRow("unnamed") << withField(QStringLiteral("name"), QStringLiteral(" ")) << QStringLiteral("name");
         QTest::newRow("negative offset") << withField(QStringLiteral("byteOffset"), -1) << QStringLiteral("'x'");
         QTest::newRow("fractional offset") << withField(QStringLiteral("byteOffset"), 1.5) << QStringLiteral("'x'");
@@ -341,6 +341,8 @@ class PlotValueParserTest : public QObject
         QTest::newRow("text scale") << withField(QStringLiteral("scale"), QStringLiteral("2")) << QStringLiteral("'x'");
         QTest::newRow("infinite add") << withField(QStringLiteral("add"), std::numeric_limits<double>::infinity())
                                       << QStringLiteral("'x'");
+        QTest::newRow("non-bool lineBuffered")
+            << QJsonObject{{QStringLiteral("lineBuffered"), QStringLiteral("yes")}} << QStringLiteral("lineBuffered");
     }
 
     void parserConfigRejectsInvalidJson()
@@ -354,6 +356,84 @@ class PlotValueParserTest : public QObject
         // A rejected configuration leaves the previous one in place.
         QCOMPARE(config.protocol, Protocol::Json);
         QCOMPARE(config.fields, QStringList({QStringLiteral("kept")}));
+    }
+
+    void justFloatFramesReassembleAndExtractSamples()
+    {
+        QCOMPARE(AppPlot::justFloatTail(), QByteArray::fromHex("0000807F"));
+        QVERIFY(AppPlot::supportedProtocolKeys().contains(QStringLiteral("justFloat")));
+        Protocol proto = Protocol::Numbers;
+        QVERIFY(AppPlot::protocolFromKey(QStringLiteral("just-float"), &proto));
+        QCOMPARE(proto, Protocol::JustFloat);
+
+        const auto packFloats = [](const QVector<float> &nums) {
+            QByteArray bytes;
+            bytes.reserve(nums.size() * 4);
+            for (float v : nums) {
+                char buf[4];
+                std::memcpy(buf, &v, 4);
+                bytes.append(buf, 4);
+            }
+            return bytes;
+        };
+
+        const QByteArray payload1 = packFloats({1.5f, -2.25f, 3.0f});
+        const QByteArray payload2 = packFloats({4.0f, std::numeric_limits<float>::quiet_NaN(), 6.5f});
+        const QByteArray stream = QByteArray::fromHex("AA") + AppPlot::justFloatTail() + payload1 +
+                                  AppPlot::justFloatTail() + payload2 + AppPlot::justFloatTail();
+
+        // Stream reassembly splits across chunks, including splitting the 4-byte tail itself.
+        QByteArray buffer;
+        QVector<QByteArray> frames;
+        for (qsizetype pos = 0; pos < stream.size(); pos += 3) {
+            frames.append(AppPlot::takeJustFloatFrames(buffer, stream.mid(pos, 3), true));
+        }
+        QCOMPARE(frames.size(), 2);
+        QCOMPARE(frames.at(0), payload1);
+        QCOMPARE(frames.at(1), payload2);
+        QVERIFY(buffer.isEmpty());
+
+        // Pre-stripped frame decodes directly.
+        const auto strippedSamples = AppPlot::extractSamples(parser(Protocol::JustFloat), QString(), frames.at(0));
+        QCOMPARE(strippedSamples.size(), 1);
+        QCOMPARE(names(strippedSamples.first()),
+                 QStringList({QStringLiteral("CH1"), QStringLiteral("CH2"), QStringLiteral("CH3")}));
+        QCOMPARE(values(strippedSamples.first()), QVector<double>({1.5, -2.25, 3.0}));
+
+        // Raw buffer with embedded tails splits and drops non-finite channels while keeping channel numbering.
+        const auto multiSamples =
+            AppPlot::extractSamples(parser(Protocol::JustFloat), QString(),
+                                    payload1 + AppPlot::justFloatTail() + payload2 + AppPlot::justFloatTail());
+        QCOMPARE(multiSamples.size(), 2);
+        QCOMPARE(names(multiSamples.at(1)), QStringList({QStringLiteral("CH1"), QStringLiteral("CH3")}));
+        QCOMPARE(values(multiSamples.at(1)), QVector<double>({4.0, 6.5}));
+
+        // Field filtering applies to JustFloat channels.
+        const auto filtered =
+            AppPlot::extractSamples(parser(Protocol::JustFloat, {QStringLiteral("ch2")}), QString(), payload1);
+        QCOMPARE(filtered.size(), 1);
+        QCOMPARE(names(filtered.first()), QStringList({QStringLiteral("CH2")}));
+        QCOMPARE(values(filtered.first()), QVector<double>({-2.25}));
+    }
+
+    void lineBufferedRoundTripsThroughJson()
+    {
+        AppPlot::ParserConfig config = parser(Protocol::Delimited);
+        QCOMPARE(config.lineBuffered, false);
+        config.lineBuffered = true;
+
+        const QJsonObject json = AppPlot::parserConfigToJson(config);
+        QCOMPARE(json.value(QStringLiteral("lineBuffered")).toBool(), true);
+
+        AppPlot::ParserConfig restored;
+        QString error;
+        QVERIFY2(AppPlot::parserConfigFromJson(json, &restored, &error), qPrintable(error));
+        QCOMPARE(restored.lineBuffered, true);
+
+        QJsonObject legacy = json;
+        legacy.remove(QStringLiteral("lineBuffered"));
+        QVERIFY2(AppPlot::parserConfigFromJson(legacy, &restored, &error), qPrintable(error));
+        QCOMPARE(restored.lineBuffered, false);
     }
 };
 

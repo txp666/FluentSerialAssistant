@@ -11,15 +11,32 @@
 
 namespace AppProtocol {
 
+enum class FrameFormat
+{
+    Binary,
+    Text
+};
+
 enum class LengthMode
 {
     PayloadLength,
     FrameLength
 };
 
+struct TextField
+{
+    QString name;
+    int column = 0;
+    double scale = 1.0;
+    double add = 0.0;
+};
+
+bool operator==(const TextField &left, const TextField &right);
+
 struct ProtocolTemplate
 {
     QString name;
+    FrameFormat format = FrameFormat::Binary;
     QByteArray header;
     int lengthOffset = 2;
     int lengthSize = 1;
@@ -40,6 +57,12 @@ struct ProtocolTemplate
     QVector<AppPlot::BinaryField> payloadFields;
     int addressOffset = 0;
     int addressSize = 0;
+    QString textPrefix;
+    QString textDelimiter = QStringLiteral(",");
+    QString textTerminator = QStringLiteral("\n");
+    int textAddressColumn = -1;
+    QString textChecksumMode = QStringLiteral("none");
+    QVector<TextField> textFields;
 };
 
 struct ParseResult
@@ -76,6 +99,8 @@ struct FrameLayout
 // Compares every field, so templates that are equal parse frames the same way.
 bool operator==(const ProtocolTemplate &left, const ProtocolTemplate &right);
 
+QString frameFormatKey(FrameFormat format);
+FrameFormat frameFormatFromKey(const QString &key);
 QString lengthModeKey(LengthMode mode);
 LengthMode lengthModeFromKey(const QString &key);
 QString lengthModeLabel(LengthMode mode);
@@ -84,6 +109,7 @@ bool hasChecksum(const ProtocolTemplate &protocolTemplate);
 int checksumSize(const ProtocolTemplate &protocolTemplate);
 
 ProtocolTemplate defaultTemplate();
+ProtocolTemplate defaultTextTemplate();
 QList<ProtocolTemplate> defaultTemplates();
 ProtocolTemplate fromJson(const QJsonObject &object);
 QJsonObject toJson(const ProtocolTemplate &protocolTemplate);
@@ -94,6 +120,8 @@ qint64 requiredPayloadBytes(const ProtocolTemplate &protocolTemplate);
 QString payloadConfigurationError(const ProtocolTemplate &protocolTemplate);
 FrameLayout frameLayout(const QByteArray &frame, const ProtocolTemplate &protocolTemplate);
 ParseResult parseFrame(const QByteArray &frame, const ProtocolTemplate &protocolTemplate);
+QString extractTextAddress(const QByteArray &frame, const ProtocolTemplate &protocolTemplate);
+AppPlot::PlotSample extractTextFieldSamples(const ProtocolTemplate &protocolTemplate, const QByteArray &payload);
 // Shared by protocol analysis and plots. Keep incomplete frames only for a
 // stream whose template defines a length; returned frames have passed checksum validation.
 QList<DecodedFrame> takeFrames(QByteArray &buffer, const QByteArray &bytes, const ProtocolTemplate &protocolTemplate,

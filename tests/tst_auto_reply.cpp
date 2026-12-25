@@ -356,6 +356,42 @@ class AutoReplyTest : public QObject
         QCOMPARE(page.m_autoReplySaveButton->text(), QStringLiteral("Add"));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void stickyBackToBackCommandsTriggerAllReplies()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.m_autoReplyNewButton->click();
+        fillRule(page, QStringLiteral("ping"), QStringLiteral("PING"), QStringLiteral("PONG"));
+        page.m_autoReplySaveButton->click();
+        page.m_autoReplyNewButton->click();
+        fillRule(page, QStringLiteral("help"), QStringLiteral("HELP"), QStringLiteral("INFO"));
+        page.m_autoReplySaveButton->click();
+
+        VirtualSerialPair::instance()->setEnabled(true);
+        SerialController device;
+        SerialPortConfig config;
+        config.portName = VirtualSerialPair::portAName();
+        QVERIFY2(device.openPort(config), qPrintable(device.errorString()));
+        config.portName = VirtualSerialPair::portBName();
+        QVERIFY2(page.m_serial.openPort(config), qPrintable(page.m_serial.errorString()));
+        QSignalSpy replies(&device, &SerialController::dataReceived);
+
+        const auto received = [&replies]() {
+            QByteArray bytes;
+            for (const QList<QVariant> &arguments : replies) {
+                bytes.append(arguments.at(0).toByteArray());
+            }
+            return bytes;
+        };
+
+        QVERIFY(device.writeData(QByteArrayLiteral("PING\nHELP\n")));
+        QTRY_VERIFY(received().contains("PONG") && received().contains("INFO"));
+
+        replies.clear();
+        QVERIFY(device.writeData(QByteArrayLiteral("PING\nPING\n")));
+        QTRY_COMPARE(received(), QByteArrayLiteral("PONGPONG"));
+        page.m_serial.closePort();
+    }
 };
 
 QTEST_MAIN(AutoReplyTest)

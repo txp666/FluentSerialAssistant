@@ -84,10 +84,14 @@ add_executable(FluentSerialAssistant
     src/app/control/session_control.h
     src/app/control/workbench_control_service.cpp
     src/app/control/workbench_control_service.h
+    src/app/core/ansi_text_processor.cpp
+    src/app/core/ansi_text_processor.h
     src/app/core/app_i18n.cpp
     src/app/core/app_i18n.h
     src/app/core/app_settings.cpp
     src/app/core/app_settings.h
+    src/app/core/async_file_writer.cpp
+    src/app/core/async_file_writer.h
     src/app/core/font_preferences.cpp
     src/app/core/font_preferences.h
     src/app/core/checksum_utils.cpp
@@ -125,6 +129,8 @@ add_executable(FluentSerialAssistant
     src/app/view/data_table_model.h
     src/app/view/data_table_window.cpp
     src/app/view/data_table_window.h
+    src/app/view/dialog_button_normalizer.cpp
+    src/app/view/dialog_button_normalizer.h
     src/app/view/main_window.cpp
     src/app/view/main_window.h
     src/app/view/plot_parser_dialog.cpp

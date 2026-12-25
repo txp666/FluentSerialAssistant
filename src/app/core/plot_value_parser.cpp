@@ -330,6 +330,23 @@ AppPlot::PlotSample extractBinary(const AppPlot::ParserConfig &config, const QBy
     return values;
 }
 
+AppPlot::PlotSample extractJustFloatFrame(const QByteArray &data)
+{
+    AppPlot::PlotSample values;
+    const int channels = int(qMin<qsizetype>(data.size() / 4, AppPlot::MaximumChannels));
+    values.reserve(channels);
+    for (int index = 0; index < channels; ++index) {
+        const quint32 bits = static_cast<quint32>(readUnsigned(data, index * 4, 4, AppPlot::ByteOrder::LittleEndian));
+        float number = 0.0F;
+        std::memcpy(&number, &bits, sizeof(number));
+        const double decoded = static_cast<double>(number);
+        if (std::isfinite(decoded)) {
+            values.append({QStringLiteral("CH%1").arg(index + 1), decoded});
+        }
+    }
+    return values;
+}
+
 bool jsonStringList(const QJsonValue &value, QStringList *result, QString *error)
 {
     result->clear();
@@ -367,8 +384,8 @@ int binaryTypeSize(BinaryType type) { return binaryTypeBytes(type); }
 
 QStringList supportedProtocolKeys()
 {
-    return {QStringLiteral("numbers"), QStringLiteral("delimited"), QStringLiteral("keyValue"), QStringLiteral("json"),
-            QStringLiteral("binary")};
+    return {QStringLiteral("numbers"), QStringLiteral("delimited"), QStringLiteral("keyValue"),
+            QStringLiteral("json"),    QStringLiteral("binary"),    QStringLiteral("justFloat")};
 }
 
 QString protocolKey(Protocol protocol)
@@ -382,6 +399,8 @@ QString protocolKey(Protocol protocol)
         return QStringLiteral("json");
     case Protocol::Binary:
         return QStringLiteral("binary");
+    case Protocol::JustFloat:
+        return QStringLiteral("justFloat");
     case Protocol::Numbers:
     default:
         return QStringLiteral("numbers");
@@ -401,6 +420,9 @@ bool protocolFromKey(const QString &key, Protocol *protocol)
         *protocol = Protocol::Json;
     } else if (normalized == QStringLiteral("binary")) {
         *protocol = Protocol::Binary;
+    } else if (normalized == QStringLiteral("justfloat") || normalized == QStringLiteral("just-float") ||
+               normalized == QStringLiteral("just_float")) {
+        *protocol = Protocol::JustFloat;
     } else {
         return false;
     }
@@ -573,6 +595,15 @@ bool parserConfigFromJson(const QJsonObject &object, ParserConfig *config, QStri
         parsed.binaryFields.append(field);
     }
 
+    const QJsonValue lineBufferedValue = object.value(QStringLiteral("lineBuffered"));
+    if (!lineBufferedValue.isUndefined() && !lineBufferedValue.isNull()) {
+        if (!lineBufferedValue.isBool()) {
+            *error = QStringLiteral("lineBuffered must be a boolean");
+            return false;
+        }
+        parsed.lineBuffered = lineBufferedValue.toBool();
+    }
+
     *config = parsed;
     return true;
 }
@@ -595,7 +626,38 @@ QJsonObject parserConfigToJson(const ParserConfig &config)
         binaryFields.append(fieldObject);
     }
     object.insert(QStringLiteral("binaryFields"), binaryFields);
+    object.insert(QStringLiteral("lineBuffered"), config.lineBuffered);
     return object;
+}
+
+QByteArray justFloatTail() { return QByteArray("\x00\x00\x80\x7f", 4); }
+
+QVector<QByteArray> takeJustFloatFrames(QByteArray &buffer, const QByteArray &bytes, bool stream)
+{
+    QVector<QByteArray> frames;
+    if (!stream) {
+        buffer.clear();
+    }
+    buffer.append(bytes);
+    constexpr qsizetype MaxJustFloatBufferBytes = 64 * 1024;
+    if (buffer.size() > MaxJustFloatBufferBytes * 2) {
+        buffer = buffer.right(MaxJustFloatBufferBytes);
+    }
+    const QByteArray tail = justFloatTail();
+    while (!buffer.isEmpty()) {
+        const qsizetype pos = buffer.indexOf(tail);
+        if (pos < 0) {
+            break;
+        }
+        if (pos > 0 && (pos % 4) == 0) {
+            frames.append(buffer.left(pos));
+        }
+        buffer.remove(0, pos + tail.size());
+    }
+    if (!stream) {
+        buffer.clear();
+    }
+    return frames;
 }
 
 QVector<PlotSample> extractSamples(const ParserConfig &config, const QString &text, const QByteArray &frame,
@@ -608,6 +670,33 @@ QVector<PlotSample> extractSamples(const ParserConfig &config, const QString &te
         PlotSample values = applyFieldFilter(extractBinary(config, data), filters);
         if (!values.isEmpty()) {
             samples.append(values);
+        }
+        return samples;
+    }
+
+    if (config.protocol == Protocol::JustFloat) {
+        const QByteArray &data = (config.binarySource == BinarySource::Payload && !payload.isEmpty())
+                                     ? payload
+                                     : (!frame.isEmpty() ? frame : payload);
+        if (data.isEmpty()) {
+            return samples;
+        }
+        if (data.contains(justFloatTail())) {
+            QByteArray scratch;
+            const QVector<QByteArray> frames = takeJustFloatFrames(scratch, data, false);
+            for (const QByteArray &item : frames) {
+                PlotSample values = applyFieldFilter(extractJustFloatFrame(item), filters);
+                if (!values.isEmpty()) {
+                    samples.append(values);
+                }
+            }
+            return samples;
+        }
+        if (data.size() >= 4 && (data.size() % 4) == 0) {
+            PlotSample values = applyFieldFilter(extractJustFloatFrame(data), filters);
+            if (!values.isEmpty()) {
+                samples.append(values);
+            }
         }
         return samples;
     }

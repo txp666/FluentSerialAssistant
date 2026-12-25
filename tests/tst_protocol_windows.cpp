@@ -166,6 +166,7 @@ class ProtocolWindowsTest : public QObject
         QTest::newRow("key-value") << int(AppPlot::Protocol::KeyValue) << 24.8;
         QTest::newRow("json") << int(AppPlot::Protocol::Json) << 24.8;
         QTest::newRow("binary") << int(AppPlot::Protocol::Binary) << 100.0;
+        QTest::newRow("just-float") << int(AppPlot::Protocol::JustFloat) << 24.8;
     }
 
     void visualPreviewSupportsEveryParserType()
@@ -734,6 +735,101 @@ class ProtocolWindowsTest : public QObject
         window->setConfigurationError(QStringLiteral("changed while minimized"));
         window->showNormal();
         QTRY_COMPARE(validation->text(), QStringLiteral("changed while minimized"));
+    }
+
+    void plotParserDialogLineBufferedCheckboxPersistsConfig()
+    {
+        AppPlot::ParserConfig config;
+        config.protocol = AppPlot::Protocol::KeyValue;
+        config.lineBuffered = false;
+        PlotParserDialog dialog(config);
+        dialog.show();
+        auto *combo = dialog.findChild<FluentQt::ComboBox *>(QStringLiteral("plotProtocolCombo"));
+        auto *lineBuffered = dialog.findChild<FluentQt::CheckBox *>(QStringLiteral("plotLineBufferedCheck"));
+        auto *apply = dialog.findChild<FluentQt::PushButton *>(QStringLiteral("plotApplyButton"));
+        QVERIFY(combo && lineBuffered && apply);
+        QVERIFY(lineBuffered->isVisible());
+        QVERIFY(!lineBuffered->isChecked());
+        lineBuffered->setChecked(true);
+        combo->setCurrentIndex(combo->findData(QStringLiteral("justFloat")));
+        QVERIFY(!lineBuffered->isVisible());
+        combo->setCurrentIndex(combo->findData(QStringLiteral("keyValue")));
+        QVERIFY(lineBuffered->isVisible());
+        apply->click();
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QVERIFY(dialog.parserConfig().lineBuffered);
+    }
+
+    void textFrameTemplateEditorPreviewAndSaveRestore()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.showProtocolTemplateWindow();
+        auto *window = page.m_protocolTemplateWindow;
+        QVERIFY(window);
+
+        auto *newButton = window->findChild<FluentQt::PushButton *>(QStringLiteral("protocolTemplateNewButton"));
+        auto *nameEdit = window->findChild<FluentQt::LineEdit *>(QStringLiteral("protocolTemplateNameEdit"));
+        auto *formatSegment =
+            window->findChild<FluentQt::SegmentedWidget *>(QStringLiteral("protocolTemplateFormatSegment"));
+        auto *prefixEdit = window->findChild<FluentQt::LineEdit *>(QStringLiteral("protocolTextPrefixEdit"));
+        auto *delimEdit = window->findChild<FluentQt::LineEdit *>(QStringLiteral("protocolTextDelimiterEdit"));
+        auto *termCombo = window->findChild<FluentQt::ComboBox *>(QStringLiteral("protocolTextTerminatorCombo"));
+        auto *addrEdit = window->findChild<FluentQt::LineEdit *>(QStringLiteral("protocolTextAddressColumnEdit"));
+        auto *checksumCombo = window->findChild<FluentQt::ComboBox *>(QStringLiteral("protocolTextChecksumCombo"));
+        auto *fieldsTable = window->findChild<FluentQt::TableWidget *>(QStringLiteral("protocolTextFieldsTable"));
+        auto *addFieldBtn = window->findChild<FluentQt::PushButton *>(QStringLiteral("protocolTextAddFieldButton"));
+        auto *saveButton = window->findChild<FluentQt::PushButton *>(QStringLiteral("protocolTemplateSaveButton"));
+        auto *validation =
+            window->findChild<FluentQt::FluentLabelBase *>(QStringLiteral("protocolTemplateValidationLabel"));
+        auto *resultsTable = window->findChild<FluentQt::TableView *>(QStringLiteral("protocolTemplateResultsTable"));
+        QVERIFY(newButton && nameEdit && formatSegment && prefixEdit && delimEdit && termCombo && addrEdit &&
+                checksumCombo && fieldsTable && addFieldBtn && saveButton && validation && resultsTable);
+
+        newButton->click();
+        nameEdit->setText(QStringLiteral("Text Motor Protocol"));
+        formatSegment->setCurrentItem(QStringLiteral("text"));
+        prefixEdit->setText(QStringLiteral("$MOTOR,"));
+        delimEdit->setText(QStringLiteral(","));
+        termCombo->setCurrentIndex(termCombo->findData(QStringLiteral("\r\n")));
+        addrEdit->setText(QStringLiteral("0"));
+        checksumCombo->setCurrentIndex(checksumCombo->findData(QStringLiteral("nmea-xor")));
+
+        addFieldBtn->click();
+        addFieldBtn->click();
+        QCOMPARE(fieldsTable->rowCount(), 2);
+        fieldsTable->item(0, 0)->setText(QStringLiteral("Speed"));
+        fieldsTable->item(1, 0)->setText(QStringLiteral("Current"));
+
+        QVERIFY2(validation->text().contains(AppI18n::text("样例解析通过")), qPrintable(validation->text()));
+        QVERIFY(resultsTable->model()->rowCount() >= 4);
+        QVERIFY(saveButton->isEnabled());
+        saveButton->click();
+
+        const auto saved = page.m_protocolTemplates.last();
+        QCOMPARE(saved.name, QStringLiteral("Text Motor Protocol"));
+        QCOMPARE(saved.format, AppProtocol::FrameFormat::Text);
+        QCOMPARE(saved.textPrefix, QStringLiteral("$MOTOR,"));
+        QCOMPARE(saved.textDelimiter, QStringLiteral(","));
+        QCOMPARE(saved.textTerminator, QStringLiteral("\r\n"));
+        QCOMPARE(saved.textAddressColumn, 0);
+        QCOMPARE(saved.textChecksumMode, QStringLiteral("nmea-xor"));
+        QCOMPARE(saved.textFields.size(), 2);
+        QCOMPARE(saved.textFields.at(0).name, QStringLiteral("Speed"));
+        QCOMPARE(saved.textFields.at(1).name, QStringLiteral("Current"));
+
+        WorkbenchPage restored(nullptr, false, false);
+        restored.showProtocolTemplateWindow();
+        const auto restoredTemplate = restored.currentProtocolTemplateFromUi();
+        QCOMPARE(restoredTemplate.name, QStringLiteral("Text Motor Protocol"));
+        QCOMPARE(restoredTemplate.format, AppProtocol::FrameFormat::Text);
+        QCOMPARE(restoredTemplate.textPrefix, QStringLiteral("$MOTOR,"));
+        QCOMPARE(restoredTemplate.textAddressColumn, 0);
+        QCOMPARE(restoredTemplate.textChecksumMode, QStringLiteral("nmea-xor"));
+        QCOMPARE(restoredTemplate.textFields.size(), 2);
+        auto *restoredSegment = restored.m_protocolTemplateWindow->findChild<FluentQt::SegmentedWidget *>(
+            QStringLiteral("protocolTemplateFormatSegment"));
+        QVERIFY(restoredSegment);
+        QCOMPARE(restoredSegment->currentItem(), QStringLiteral("text"));
     }
 };
 

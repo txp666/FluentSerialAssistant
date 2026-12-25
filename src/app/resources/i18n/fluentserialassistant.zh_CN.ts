@@ -3295,6 +3295,230 @@
         <source>有新数据，回到最新</source>
         <translation>有新数据，回到最新</translation>
     </message>
+    <message>
+        <source>显示 %1/%2 条 · Δt %3 ms</source>
+        <translation>显示 %1/%2 条 · Δt %3 ms</translation>
+    </message>
+    <message>
+        <source>已暂停 · 显示 %1/%2 条</source>
+        <translation>已暂停 · 显示 %1/%2 条</translation>
+    </message>
+    <message>
+        <source>已暂停 · 显示 %1/%2 条 · Δt %3 ms</source>
+        <translation>已暂停 · 显示 %1/%2 条 · Δt %3 ms</translation>
+    </message>
+    <message>
+        <source>以选中的步骤为模板新建</source>
+        <translation>以选中的步骤为模板新建</translation>
+    </message>
+    <message>
+        <source>%1（已离线）</source>
+        <translation>%1（已离线）</translation>
+    </message>
+    <message>
+        <source>端口离线</source>
+        <translation>端口离线</translation>
+    </message>
+    <message>
+        <source>上次连接的端口 %1 当前未接入，已避免误连其他串口</source>
+        <translation>上次连接的端口 %1 当前未接入，已避免误连其他串口</translation>
+    </message>
+    <message>
+        <source>仅对主发送区手动与定时发送生效；常用包、宏、自动应答与脚本按原内容发送</source>
+        <translation>仅对主发送区手动与定时发送生效；常用包、宏、自动应答与脚本按原内容发送</translation>
+    </message>
+    <message>
+        <source>等待完整协议帧…</source>
+        <translation>等待完整协议帧…</translation>
+    </message>
+    <message>
+        <source>%1 · 累计 %2 帧</source>
+        <translation>%1 · 累计 %2 帧</translation>
+    </message>
+    <message>
+        <source>%1 · 累计 %2 帧（错误 %3）</source>
+        <translation>%1 · 累计 %2 帧（错误 %3）</translation>
+    </message>
+    <message>
+        <source>⏸ 已暂停 · 继续显示</source>
+        <translation>⏸ 已暂停 · 继续显示</translation>
+    </message>
+    <message>
+        <source>⏸ 已暂停（+%1）· 继续显示</source>
+        <translation>⏸ 已暂停（+%1）· 继续显示</translation>
+    </message>
+    <message>
+        <source>VOFA+ JustFloat 浮点帧</source>
+        <translation>VOFA+ JustFloat 浮点帧</translation>
+    </message>
+    <message>
+        <source>VOFA+ JustFloat 浮点帧：小端 float32 通道数组，以 00 00 80 7F 作为帧尾。</source>
+        <translation>VOFA+ JustFloat 浮点帧：小端 float32 通道数组，以 00 00 80 7F 作为帧尾。</translation>
+    </message>
+    <message>
+        <source>按行拼接分片（等待换行符）</source>
+        <translation>按行拼接分片（等待换行符）</translation>
+    </message>
+    <message>
+        <source>二进制帧</source>
+        <translation>二进制帧</translation>
+    </message>
+    <message>
+        <source>文本帧</source>
+        <translation>文本帧</translation>
+    </message>
+    <message>
+        <source>起始前缀</source>
+        <translation>起始前缀</translation>
+    </message>
+    <message>
+        <source>分隔符</source>
+        <translation>分隔符</translation>
+    </message>
+    <message>
+        <source>结束符</source>
+        <translation>结束符</translation>
+    </message>
+    <message>
+        <source>地址列</source>
+        <translation>地址列</translation>
+    </message>
+    <message>
+        <source>-1 表示无地址列</source>
+        <translation>-1 表示无地址列</translation>
+    </message>
+    <message>
+        <source>末尾校验</source>
+        <translation>末尾校验</translation>
+    </message>
+    <message>
+        <source>NMEA *XX 异或</source>
+        <translation>NMEA *XX 异或</translation>
+    </message>
+    <message>
+        <source>列号</source>
+        <translation>列号</translation>
+    </message>
+    <message>
+        <source>列 %1</source>
+        <translation>列 %1</translation>
+    </message>
+    <message>
+        <source>列不足</source>
+        <translation>列不足</translation>
+    </message>
+    <message>
+        <source>前缀</source>
+        <translation>前缀</translation>
+    </message>
+    <message>
+        <source>固定前缀</source>
+        <translation>固定前缀</translation>
+    </message>
+    <message>
+        <source>原文</source>
+        <translation>原文</translation>
+    </message>
+    <message>
+        <source>文本字段</source>
+        <translation>文本字段</translation>
+    </message>
+    <message>
+        <source>文本帧分隔符不能为空</source>
+        <translation>文本帧分隔符不能为空</translation>
+    </message>
+    <message>
+        <source>文本帧模板</source>
+        <translation>文本帧模板</translation>
+    </message>
+    <message>
+        <source>校验字段格式无效</source>
+        <translation>校验字段格式无效</translation>
+    </message>
+    <message>
+        <source>样例列数或数值不完整，请检查列号设置。</source>
+        <translation>样例列数或数值不完整，请检查列号设置。</translation>
+    </message>
+    <message>
+        <source>样例帧文本</source>
+        <translation>样例帧文本</translation>
+    </message>
+    <message>
+        <source>样例解析通过 · %1 列 · %2 个数据字段</source>
+        <translation>样例解析通过 · %1 列 · %2 个数据字段</translation>
+    </message>
+    <message>
+        <source>自动样例随配置更新；粘贴文本帧后保留，清空可恢复自动生成</source>
+        <translation>自动样例随配置更新；粘贴文本帧后保留，清空可恢复自动生成</translation>
+    </message>
+    <message>
+        <source>设备地址列索引无效</source>
+        <translation>设备地址列索引无效</translation>
+    </message>
+    <message>
+        <source>请输入文本帧样例或清空以自动生成</source>
+        <translation>请输入文本帧样例或清空以自动生成</translation>
+    </message>
+    <message>
+        <source>%1 · TEXT %2 · LEN %3 · PAYLOAD %4 B · %5</source>
+        <translation>%1 · TEXT %2 · LEN %3 · PAYLOAD %4 B · %5</translation>
+    </message>
+    <message>
+        <source>ANSI 彩色</source>
+        <translation>ANSI 彩色</translation>
+    </message>
+    <message>
+        <source>仅去转义</source>
+        <translation>仅去转义</translation>
+    </message>
+    <message>
+        <source>显示控制符</source>
+        <translation>显示控制符</translation>
+    </message>
+    <message>
+        <source>终端转义</source>
+        <translation>终端转义</translation>
+    </message>
+    <message>
+        <source>重命名会话…</source>
+        <translation>重命名会话…</translation>
+    </message>
+    <message>
+        <source>重命名会话</source>
+        <translation>重命名会话</translation>
+    </message>
+    <message>
+        <source>输入会话别名（留空恢复默认名称）</source>
+        <translation>输入会话别名（留空恢复默认名称）</translation>
+    </message>
+    <message>
+        <source>复制会话</source>
+        <translation>复制会话</translation>
+    </message>
+    <message>
+        <source>新建空白会话</source>
+        <translation>新建空白会话</translation>
+    </message>
+    <message>
+        <source>关闭其他会话</source>
+        <translation>关闭其他会话</translation>
+    </message>
+    <message>
+        <source>关闭会话</source>
+        <translation>关闭会话</translation>
+    </message>
+    <message>
+        <source>确认关闭会话</source>
+        <translation>确认关闭会话</translation>
+    </message>
+    <message>
+        <source>该会话正在连接或传输数据，确定断开并关闭吗？</source>
+        <translation>该会话正在连接或传输数据，确定断开并关闭吗？</translation>
+    </message>
+    <message>
+        <source>文件发送进行中，请等待完成或先取消文件发送</source>
+        <translation>文件发送进行中，请等待完成或先取消文件发送</translation>
+    </message>
 </context>
 <context>
     <name>FluentQt::RealtimePlotWidget</name>

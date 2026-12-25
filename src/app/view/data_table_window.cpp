@@ -1,20 +1,56 @@
 #include "app/view/data_table_window.h"
 
 #include "app/core/app_i18n.h"
+#include "app/core/font_preferences.h"
 #include "app/view/muted_text.h"
 
 #include <FluentQtWidgets/FluentQtWidgets.h>
 
+#include <QtCore/QEvent>
 #include <QtCore/QItemSelectionModel>
+#include <QtCore/QScopedValueRollback>
 #include <QtGui/QClipboard>
+#include <QtGui/QFontMetrics>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSizePolicy>
 #include <QtWidgets/QVBoxLayout>
 
+#include <limits>
+
 using Column = DataTableModel;
+
+namespace {
+
+class DataTableMonoDelegate final : public FluentQt::TableItemDelegate
+{
+  public:
+    using FluentQt::TableItemDelegate::TableItemDelegate;
+
+    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
+    {
+        FluentQt::TableItemDelegate::initStyleOption(option, index);
+        switch (index.column()) {
+        case DataTableModel::TimeColumn:
+        case DataTableModel::LengthColumn:
+        case DataTableModel::HexColumn:
+        case DataTableModel::ChecksumColumn: {
+            QFont mono = AppFontPreferences::inputMonospaceFont();
+            mono.setPixelSize(12);
+            option->font = mono;
+            option->fontMetrics = QFontMetrics(mono);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+};
+
+} // namespace
 
 DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
 {
@@ -44,6 +80,9 @@ DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     m_directionCombo->addItem(AppI18n::text("仅发送"), QIcon(), QStringLiteral("tx"));
     m_directionCombo->setFixedSize(112, 32);
 
+    m_pauseButton = new PushButton(icon(FluentIcon::Pause), AppI18n::text("暂停"), this);
+    m_pauseButton->setObjectName(QStringLiteral("dataTablePauseButton"));
+    m_pauseButton->setFixedHeight(32);
     auto *refreshButton = new PushButton(icon(FluentIcon::Sync), AppI18n::text("刷新"), this);
     refreshButton->setFixedHeight(32);
     m_copyButton = new PushButton(icon(FluentIcon::Copy), AppI18n::text("复制帧"), this);
@@ -55,17 +94,20 @@ DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
 
     m_statusLabel = new CaptionLabel(QString(), this);
     AppUi::setMutedTextColor(m_statusLabel);
-    m_statusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_statusLabel->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+    QFont statusFont = AppFontPreferences::inputMonospaceFont();
+    statusFont.setPixelSize(12);
+    m_statusLabel->setFont(statusFont);
+    m_statusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_statusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     toolbar->addWidget(m_filterEdit, 1);
     toolbar->addWidget(m_directionCombo);
+    toolbar->addWidget(m_pauseButton);
     toolbar->addWidget(refreshButton);
     toolbar->addSpacing(4);
     toolbar->addWidget(m_copyButton);
     toolbar->addWidget(m_copyHexButton);
     toolbar->addWidget(m_locateButton);
-    toolbar->addWidget(m_statusLabel);
     root->addLayout(toolbar);
 
     m_model = new DataTableModel(this);
@@ -73,8 +115,12 @@ DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     m_proxy->setSourceModel(m_model);
     m_table = new TableView(this);
     m_table->setModel(m_proxy);
+    m_table->setItemDelegate(new DataTableMonoDelegate(m_table));
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    if (auto *delegate = m_table->scrollDelegate()) {
+        delegate->setSmoothMode(SmoothMode::NoSmooth);
+    }
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setAlternatingRowColors(true);
     m_table->setSortingEnabled(true);
@@ -97,6 +143,7 @@ DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     m_table->horizontalHeader()->setSectionResizeMode(Column::TextColumn, QHeaderView::Stretch);
     m_table->sortByColumn(Column::TimeColumn, Qt::AscendingOrder);
     root->addWidget(m_table, 1);
+    root->addWidget(m_statusLabel);
 
     m_filterTimer.setSingleShot(true);
     m_filterTimer.setInterval(150);
@@ -104,6 +151,7 @@ DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     connect(m_filterEdit, &SearchLineEdit::textChanged, this, [this]() { m_filterTimer.start(); });
     connect(m_filterEdit, &SearchLineEdit::clearSignal, this, [this]() { applyFilter(); });
     connect(m_directionCombo, &ComboBox::currentIndexChanged, this, [this](int) { applyFilter(); });
+    connect(m_pauseButton, &PushButton::clicked, this, [this]() { setPaused(!m_paused); });
     connect(refreshButton, &PushButton::clicked, this, &DataTableWindow::refreshRequested);
     connect(m_copyButton, &PushButton::clicked, this, &DataTableWindow::copySelectedFrame);
     connect(m_copyHexButton, &PushButton::clicked, this, &DataTableWindow::copySelectedHex);
@@ -111,22 +159,56 @@ DataTableWindow::DataTableWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             &DataTableWindow::updateActionState);
     connect(m_table->selectionModel(), &QItemSelectionModel::currentChanged, this, &DataTableWindow::updateActionState);
+    if (QScrollBar *vbar = m_table->verticalScrollBar()) {
+        connect(vbar, &QScrollBar::valueChanged, this, [this, vbar](int value) {
+            if (!m_updatingScroll) {
+                m_followingBottom = value >= vbar->maximum() - 4;
+            }
+        });
+    }
     connect(m_table, &TableView::doubleClicked, this, [this](const QModelIndex &) { locateSelectedFrame(); });
     connect(m_table, &TableView::customContextMenuRequested, this, &DataTableWindow::showContextMenu);
 
+    updatePauseButtonMetrics();
     updateStatus();
     updateActionState();
+}
+
+void DataTableWindow::changeEvent(QEvent *event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange || event->type() == QEvent::FontChange) {
+        updatePauseButtonMetrics();
+    }
+}
+
+void DataTableWindow::updatePauseButtonMetrics()
+{
+    if (!m_pauseButton) {
+        return;
+    }
+    const QString originalText = m_pauseButton->text();
+    m_pauseButton->setMinimumWidth(0);
+    m_pauseButton->setText(AppI18n::text("暂停"));
+    const int pauseWidth = m_pauseButton->sizeHint().width();
+    m_pauseButton->setText(AppI18n::text("继续"));
+    const int resumeWidth = m_pauseButton->sizeHint().width();
+    m_pauseButton->setText(originalText);
+    m_pauseButton->setMinimumWidth(qMax(pauseWidth, resumeWidth));
 }
 
 void DataTableWindow::setRecords(const QVector<DataTableRecord> &records)
 {
     const qint64 previousRecordIndex = selectedRecordIndex();
-    m_model->setRecords(records);
-    if (previousRecordIndex >= 0) {
-        const int row = m_model->rowForRecordIndex(previousRecordIndex);
-        const QModelIndex index = m_proxy->mapFromSource(m_model->index(row, 0));
-        if (index.isValid()) {
-            m_table->selectRow(index.row());
+    {
+        QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        m_model->setRecords(records);
+        if (previousRecordIndex >= 0) {
+            const int row = m_model->rowForRecordIndex(previousRecordIndex);
+            const QModelIndex index = m_proxy->mapFromSource(m_model->index(row, 0));
+            if (index.isValid()) {
+                m_table->selectRow(index.row());
+            }
         }
     }
     updateStatus();
@@ -135,11 +217,42 @@ void DataTableWindow::setRecords(const QVector<DataTableRecord> &records)
 
 void DataTableWindow::appendRecords(const QVector<DataTableRecord> &records, qint64 firstRecordIndex)
 {
-    m_model->removeRecordsBefore(firstRecordIndex);
-    m_model->appendRecords(records);
+    const bool shouldScroll = !m_paused && m_followingBottom && m_proxy->sortColumn() == DataTableModel::TimeColumn &&
+                              m_proxy->sortOrder() == Qt::AscendingOrder;
+    {
+        QScopedValueRollback<bool> guard(m_updatingScroll, true);
+        m_model->removeRecordsBefore(firstRecordIndex);
+        m_model->appendRecords(records);
+        if (shouldScroll && m_proxy->rowCount() > 0) {
+            m_table->scrollToBottom();
+        }
+    }
     updateStatus();
     updateActionState();
 }
+
+void DataTableWindow::setChecksumConfig(const QString &algorithmKey, AppChecksum::ByteOrder byteOrder)
+{
+    if (m_model) {
+        m_model->setChecksumConfig(algorithmKey, byteOrder);
+    }
+}
+
+void DataTableWindow::setPaused(bool paused)
+{
+    if (m_paused == paused) {
+        return;
+    }
+    m_paused = paused;
+    if (m_pauseButton) {
+        m_pauseButton->setIcon(FluentQt::icon(m_paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
+        m_pauseButton->setText(m_paused ? AppI18n::text("继续") : AppI18n::text("暂停"));
+    }
+    updateStatus();
+    emit pausedChanged(m_paused);
+}
+
+bool DataTableWindow::isPaused() const { return m_paused; }
 
 void DataTableWindow::applyFilter()
 {
@@ -151,7 +264,35 @@ void DataTableWindow::applyFilter()
 
 void DataTableWindow::updateStatus()
 {
-    m_statusLabel->setText(AppI18n::text("显示 %1/%2 条").arg(m_proxy->rowCount()).arg(m_model->rowCount()));
+    bool hasDelta = false;
+    qint64 deltaMs = 0;
+    if (m_table && m_table->selectionModel()) {
+        const QModelIndexList selectedRows = m_table->selectionModel()->selectedRows();
+        if (selectedRows.size() >= 2) {
+            qint64 minMs = std::numeric_limits<qint64>::max();
+            qint64 maxMs = std::numeric_limits<qint64>::min();
+            for (const QModelIndex &rowIndex : selectedRows) {
+                const qint64 ms =
+                    m_proxy->index(rowIndex.row(), Column::TimeColumn).data(DataTableModel::SortRole).toLongLong();
+                minMs = qMin(minMs, ms);
+                maxMs = qMax(maxMs, ms);
+            }
+            deltaMs = maxMs - minMs;
+            hasDelta = true;
+        }
+    }
+
+    const int visibleCount = m_proxy->rowCount();
+    const int totalCount = m_model->rowCount();
+    if (m_paused) {
+        m_statusLabel->setText(
+            hasDelta ? AppI18n::text("已暂停 · 显示 %1/%2 条 · Δt %3 ms").arg(visibleCount).arg(totalCount).arg(deltaMs)
+                     : AppI18n::text("已暂停 · 显示 %1/%2 条").arg(visibleCount).arg(totalCount));
+    } else {
+        m_statusLabel->setText(
+            hasDelta ? AppI18n::text("显示 %1/%2 条 · Δt %3 ms").arg(visibleCount).arg(totalCount).arg(deltaMs)
+                     : AppI18n::text("显示 %1/%2 条").arg(visibleCount).arg(totalCount));
+    }
 }
 
 void DataTableWindow::updateActionState()
@@ -166,6 +307,7 @@ void DataTableWindow::updateActionState()
     if (m_locateButton) {
         m_locateButton->setEnabled(hasSelection);
     }
+    updateStatus();
 }
 
 qint64 DataTableWindow::selectedRecordIndex() const

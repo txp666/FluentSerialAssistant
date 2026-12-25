@@ -1,6 +1,9 @@
 #pragma once
 
+#include "app/core/checksum_utils.h"
+
 #include <QtCore/QAbstractTableModel>
+#include <QtCore/QByteArray>
 #include <QtCore/QDateTime>
 #include <QtCore/QSortFilterProxyModel>
 #include <QtCore/QVector>
@@ -14,6 +17,7 @@ struct DataTableRecord
     QString direction;
     QString source;
     int length = 0;
+    QByteArray bytes;
     QString hex;
     QString text;
     QString checksum;
@@ -55,6 +59,9 @@ class DataTableModel : public QAbstractTableModel
     void appendRecords(const QVector<DataTableRecord> &records);
     void removeRecordsBefore(qint64 firstRecordIndex);
     int rowForRecordIndex(qint64 recordIndex) const;
+    void setChecksumConfig(const QString &algorithmKey, AppChecksum::ByteOrder byteOrder);
+    QString checksumAlgorithmKey() const;
+    AppChecksum::ByteOrder checksumByteOrder() const;
 
   private:
     struct Row
@@ -65,16 +72,25 @@ class DataTableModel : public QAbstractTableModel
         mutable QString timeText;
         mutable QString sourceText;
         mutable QString escapedText;
+        mutable QString hexText;
+        mutable QString checksumText;
         mutable QString searchText;
         mutable bool displayCached = false;
+        mutable bool hexCached = false;
+        mutable bool checksumCached = false;
         mutable bool searchCached = false;
 
         explicit Row(const DataTableRecord &value);
+        int byteLength() const;
         void cacheDisplay() const;
-        QString displayText(int column) const;
+        const QString &hexDisplay() const;
+        const QString &checksumDisplay(const QString &algorithmKey, AppChecksum::ByteOrder byteOrder) const;
+        QString displayText(int column, const QString &algorithmKey, AppChecksum::ByteOrder byteOrder) const;
     };
 
     std::deque<Row> m_rows;
+    QString m_checksumAlgorithmKey = AppChecksum::defaultAlgorithmKey();
+    AppChecksum::ByteOrder m_checksumByteOrder = AppChecksum::ByteOrder::LittleEndian;
 };
 
 class DataTableFilterModel : public QSortFilterProxyModel
@@ -90,5 +106,6 @@ class DataTableFilterModel : public QSortFilterProxyModel
 
   private:
     QString m_filterText;
+    QString m_compactHexFilter;
     QString m_direction = QStringLiteral("all");
 };
