@@ -1,4 +1,5 @@
 #include "app/core/app_settings.h"
+#include "app/core/font_preferences.h"
 #include "app/view/data_table_window.h"
 #include "app/view/workbench_page.h"
 
@@ -7,11 +8,14 @@
 #include <QtCore/QDir>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QSortFilterProxyModel>
+#include <QtGui/QFontMetrics>
 #include <QtGui/QTextBlock>
 #include <QtGui/QTextCursor>
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 #include <QtWidgets/QApplication>
+
+#include <memory>
 
 class WorkbenchDataTableTest : public QObject
 {
@@ -423,6 +427,229 @@ class WorkbenchDataTableTest : public QObject
         QCoreApplication::processEvents();
         QVERIFY(window->m_statusLabel->text().contains(QStringLiteral("Δt")));
         verifyStable(baseline, "delta-t-selected");
+    }
+
+    void frameInspectorTogglesShowsFieldBreakdownAndHighlightsSpans()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.m_pauseCheck->setChecked(true);
+
+        AppProtocol::ProtocolTemplate tpl = AppProtocol::defaultTemplate();
+        tpl.name = QStringLiteral("InspectorBin");
+        tpl.payloadFields = {
+            {QStringLiteral("Value"), 0, AppPlot::BinaryType::UInt16, AppPlot::ByteOrder::LittleEndian, 0.1, 0.0},
+        };
+        page.m_protocolTemplates = {tpl};
+        page.updateProtocolTemplateCombo(0);
+        page.m_protocolEnabledCheck->setChecked(true);
+
+        auto buildFrame = [&](quint16 rawVal, bool corruptCrc) {
+            QByteArray body = QByteArray::fromHex("AA550210");
+            body.append(static_cast<char>(rawVal & 0xFF));
+            body.append(static_cast<char>((rawVal >> 8) & 0xFF));
+            const auto crc = AppChecksum::calculate(body, tpl.checksumAlgorithm, tpl.checksumByteOrder);
+            QByteArray frame = body + crc.bytes;
+            if (corruptCrc) {
+                frame[frame.size() - 1] = static_cast<char>(frame.at(frame.size() - 1) ^ 0xFF);
+            }
+            return frame;
+        };
+
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(100, false));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(200, false));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(100, true));
+
+        page.showDataTableWindow();
+        auto *window = page.m_dataTableWindow;
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(!window->m_inspectorButton->isChecked());
+        QVERIFY(!window->m_inspectorPanel->isVisible());
+
+        window->m_inspectorButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_inspectorButton->isChecked());
+        QVERIFY(window->m_inspectorPanel->isVisible());
+
+        window->m_table->selectRow(0);
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_inspectorSummaryLabel->text().contains(QStringLiteral("#0")));
+        QVERIFY(window->m_inspectorSummaryLabel->text().contains(QStringLiteral("整帧校验")));
+        QVERIFY(window->m_inspectorSummaryLabel->text().contains(QStringLiteral("协议校验 OK")));
+        QVERIFY(window->m_fieldTable->rowCount() >= 6);
+
+        int valueRow = -1;
+        for (int row = 0; row < window->m_fieldTable->rowCount(); ++row) {
+            if (window->m_fieldTable->item(row, 0)->text().contains(QStringLiteral("Value"))) {
+                valueRow = row;
+                break;
+            }
+        }
+        QVERIFY(valueRow >= 0);
+        QCOMPARE(window->m_fieldTable->item(valueRow, 3)->text(), QStringLiteral("10"));
+
+        window->m_fieldTable->selectRow(valueRow);
+        QCoreApplication::processEvents();
+        QCOMPARE(window->m_highlightByteOffset, 4);
+        QCOMPARE(window->m_highlightByteLength, 2);
+        QVERIFY(window->m_hexInspectorView->toHtml().contains(QStringLiteral("background-color")));
+
+        // Bad CRC row shows protocol checksum ERR while still showing whole-frame checksum
+        window->m_table->selectRow(2);
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_inspectorSummaryLabel->text().contains(QStringLiteral("协议校验 ERR")));
+
+        // Disabling protocol parsing updates inspector immediately; overriding template works on the fly
+        page.m_protocolEnabledCheck->setChecked(false);
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_inspectorSummaryLabel->text().contains(QStringLiteral("协议校验 未启用")));
+        QCOMPARE(window->m_fieldTable->rowCount(), 0);
+
+        const int tplIdx = window->m_inspectorTemplateCombo->findData(tpl.name);
+        QVERIFY(tplIdx > 1);
+        window->m_inspectorTemplateCombo->setCurrentIndex(tplIdx);
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_fieldTable->rowCount() >= 6);
+        QCOMPARE(window->m_fieldStack->currentIndex(), 0);
+
+        // Selecting "__none__" ("不使用模板") disables template inspection even when workbench protocol is enabled
+        page.m_protocolEnabledCheck->setChecked(true);
+        const int noneIdx = window->m_inspectorTemplateCombo->findData(QStringLiteral("__none__"));
+        QCOMPARE(noneIdx, 1);
+        window->m_inspectorTemplateCombo->setCurrentIndex(noneIdx);
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_inspectorSummaryLabel->text().contains(QStringLiteral("协议校验 未启用")));
+        QCOMPARE(window->m_fieldTable->rowCount(), 0);
+        QCOMPARE(window->m_fieldStack->currentIndex(), 1);
+    }
+
+    void frameInspectorDiffsPreviousAndPinnedBaseline()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.m_pauseCheck->setChecked(true);
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray::fromHex("AA550100"));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray::fromHex("AA550500"));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray::fromHex("AA55058009"));
+
+        page.showDataTableWindow();
+        auto *window = page.m_dataTableWindow;
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->m_inspectorButton->click();
+        QCoreApplication::processEvents();
+
+        // First visible row has no previous row -> diff stack shows empty-state hint
+        window->m_table->selectRow(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(window->m_diffModeCombo->currentData().toString(), QStringLiteral("prev"));
+        QCOMPARE(window->m_diffTable->rowCount(), 0);
+        QCOMPARE(window->m_diffStack->currentIndex(), 1);
+
+        // Second row diffs against row 0: byte 2 changes 01 -> 05 (XOR 04, b2:0→1)
+        window->m_table->selectRow(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(window->m_diffTable->rowCount(), 1);
+        QCOMPARE(window->m_diffStack->currentIndex(), 0);
+        QCOMPARE(window->m_diffTable->item(0, 0)->text(), QStringLiteral("2"));
+        QCOMPARE(window->m_diffTable->item(0, 2)->text(), QStringLiteral("0x04"));
+        QCOMPARE(window->m_diffTable->item(0, 3)->text(), QStringLiteral("b2:0→1"));
+        QVERIFY(window->m_diffSummaryLabel->text().contains(QStringLiteral("#0")));
+
+        window->m_inspectorSegment->setCurrentItem(QStringLiteral("diff"));
+        window->m_diffTable->selectRow(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(window->m_highlightByteOffset, 2);
+        QCOMPARE(window->m_highlightByteLength, 1);
+
+        // Pin row 0 as baseline, then compare row 2 against row 0 (3 changes: offsets 2, 3, and added 4)
+        window->m_table->selectRow(0);
+        QCoreApplication::processEvents();
+        window->m_pinBaselineButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(window->m_hasPinnedBaseline);
+        QVERIFY(window->m_clearBaselineButton->isEnabled());
+        QCOMPARE(window->m_diffModeCombo->currentData().toString(), QStringLiteral("pinned"));
+
+        window->m_table->selectRow(2);
+        QCoreApplication::processEvents();
+        QCOMPARE(window->m_diffTable->rowCount(), 3);
+        QVERIFY(window->m_diffSummaryLabel->text().contains(QStringLiteral("#0")));
+
+        // Clear pinned baseline -> reverts to comparing row 2 against row 1 (2 changes: offset 3 and added 4)
+        window->m_clearBaselineButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!window->m_hasPinnedBaseline);
+        QVERIFY(!window->m_clearBaselineButton->isEnabled());
+        QCOMPARE(window->m_diffModeCombo->currentData().toString(), QStringLiteral("prev"));
+        QCOMPARE(window->m_diffTable->rowCount(), 2);
+        QVERIFY(window->m_diffSummaryLabel->text().contains(QStringLiteral("#1")));
+    }
+
+    void contextMenuUsesRoundMenuPreservesSelectionAndMetricsFitColumns()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.m_pauseCheck->setChecked(true);
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray::fromHex("AA550102"));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray::fromHex("AA550304"));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArray::fromHex("AA550506"));
+
+        page.showDataTableWindow();
+        auto *window = page.m_dataTableWindow;
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->m_inspectorButton->click();
+        QCoreApplication::processEvents();
+
+        // Inspector controls all have uniform 32px height
+        QCOMPARE(window->m_inspectorTemplateCombo->height(), 32);
+        QCOMPARE(window->m_diffModeCombo->height(), 32);
+        QCOMPARE(window->m_pinBaselineButton->height(), 32);
+        QCOMPARE(window->m_clearBaselineButton->height(), 32);
+
+        // TimeColumn and ChecksumColumn fit full timestamp and CRC16-CCITT without elision
+        window->setChecksumConfig(QStringLiteral("crc16-ccitt"), AppChecksum::ByteOrder::BigEndian);
+        QCoreApplication::processEvents();
+        QFont monoFont = AppFontPreferences::inputMonospaceFont();
+        monoFont.setPixelSize(12);
+        const QFontMetrics monoMetrics(monoFont);
+        const int timeNeed = monoMetrics.horizontalAdvance(QStringLiteral("2026-12-26 00:43:21.583"));
+        const int checksumNeed = monoMetrics.horizontalAdvance(QStringLiteral("CRC16-CCITT: 59 88"));
+        QVERIFY2(window->m_table->columnWidth(DataTableModel::TimeColumn) > timeNeed + 20,
+                 qPrintable(QStringLiteral("TimeColumn width %1 too small for %2")
+                                .arg(window->m_table->columnWidth(DataTableModel::TimeColumn))
+                                .arg(timeNeed)));
+        QVERIFY2(window->m_table->columnWidth(DataTableModel::ChecksumColumn) > checksumNeed + 20,
+                 qPrintable(QStringLiteral("ChecksumColumn width %1 too small for %2")
+                                .arg(window->m_table->columnWidth(DataTableModel::ChecksumColumn))
+                                .arg(checksumNeed)));
+
+        // Multi-row selection is preserved when right-clicking an already-selected row
+        window->m_table->clearSelection();
+        window->m_table->selectionModel()->select(window->m_proxy->index(0, 0),
+                                                  QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        window->m_table->selectionModel()->select(window->m_proxy->index(1, 0),
+                                                  QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QCOMPARE(window->m_table->selectionModel()->selectedRows().size(), 2);
+
+        const QPoint row1Pos = window->m_table->visualRect(window->m_proxy->index(1, 0)).center();
+        window->prepareContextMenuSelection(row1Pos);
+        QCOMPARE(window->m_table->selectionModel()->selectedRows().size(), 2);
+
+        // Right-clicking an unselected row switches selection to that row
+        const QPoint row2Pos = window->m_table->visualRect(window->m_proxy->index(2, 0)).center();
+        window->prepareContextMenuSelection(row2Pos);
+        QCOMPARE(window->m_table->selectionModel()->selectedRows().size(), 1);
+        QCOMPARE(window->m_table->selectionModel()->selectedRows().first().row(), 2);
+
+        // FluentQt::RoundMenu has 5 actions + 2 separators
+        std::unique_ptr<FluentQt::RoundMenu> menu(window->createContextMenu(window));
+        QVERIFY(menu != nullptr);
+        QCOMPARE(menu->menuActions().size(), 5);
+        int separatorCount = 0;
+        for (int i = 0; i < menu->view()->count(); ++i) {
+            if (menu->view()->item(i)->data(Qt::DecorationRole).toString() == QStringLiteral("seperator")) {
+                ++separatorCount;
+            }
+        }
+        QCOMPARE(separatorCount, 2);
+        QCOMPARE(menu->view()->count(), 7);
     }
 };
 

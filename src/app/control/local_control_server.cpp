@@ -94,10 +94,21 @@ void LocalControlServer::readRequest(QLocalSocket *socket)
                                    QStringLiteral("Invalid control request JSON: %1").arg(parseError.errorString())));
         return;
     }
-    sendAndClose(socket, m_service ? m_service->handleRequest(document.object())
-                                   : errorResponse(document.object().value(QStringLiteral("id")),
-                                                   QStringLiteral("SERVICE_UNAVAILABLE"),
-                                                   QStringLiteral("Control service is unavailable")));
+    if (!m_service) {
+        sendAndClose(socket,
+                     errorResponse(document.object().value(QStringLiteral("id")), QStringLiteral("SERVICE_UNAVAILABLE"),
+                                   QStringLiteral("Control service is unavailable")));
+        return;
+    }
+
+    m_buffers.remove(socket);
+    QPointer<LocalControlServer> safeServer(this);
+    QPointer<QLocalSocket> safeSocket(socket);
+    m_service->handleRequest(document.object(), [safeServer, safeSocket](const QJsonObject &response) {
+        if (safeServer && safeSocket) {
+            safeServer->sendAndClose(safeSocket, response);
+        }
+    });
 }
 
 void LocalControlServer::sendAndClose(QLocalSocket *socket, const QJsonObject &response)
@@ -106,9 +117,11 @@ void LocalControlServer::sendAndClose(QLocalSocket *socket, const QJsonObject &r
         return;
     }
     m_buffers.remove(socket);
-    socket->write(encodeMessage(response));
-    socket->flush();
-    socket->disconnectFromServer();
+    if (socket->state() == QLocalSocket::ConnectedState) {
+        socket->write(encodeMessage(response));
+        socket->flush();
+        socket->disconnectFromServer();
+    }
 }
 
 } // namespace AppControl

@@ -287,7 +287,9 @@ bool operator==(const ProtocolTemplate &left, const ProtocolTemplate &right)
            left.addressSize == right.addressSize && left.textPrefix == right.textPrefix &&
            left.textDelimiter == right.textDelimiter && left.textTerminator == right.textTerminator &&
            left.textAddressColumn == right.textAddressColumn && left.textChecksumMode == right.textChecksumMode &&
-           left.textFields == right.textFields;
+           left.textFields == right.textFields && left.timestampField == right.timestampField &&
+           (left.timestampUnitSeconds == right.timestampUnitSeconds ||
+            qFuzzyCompare(left.timestampUnitSeconds, right.timestampUnitSeconds));
 }
 
 ProtocolTemplate fromJson(const QJsonObject &object)
@@ -356,6 +358,9 @@ ProtocolTemplate fromJson(const QJsonObject &object)
             item.textFields.append(field);
         }
     }
+    item.timestampField = object.value(QStringLiteral("timestampField")).toString().trimmed();
+    const double tsUnit = object.value(QStringLiteral("timestampUnitSeconds")).toDouble(0.001);
+    item.timestampUnitSeconds = (std::isfinite(tsUnit) && tsUnit > 0.0) ? tsUnit : 0.001;
     if (item.name.isEmpty()) {
         item.name = item.format == FrameFormat::Text ? defaultTextTemplate().name : defaultTemplate().name;
     }
@@ -402,6 +407,15 @@ QJsonObject toJson(const ProtocolTemplate &protocolTemplate)
         }
         object.insert(QStringLiteral("textFields"), textFieldsArray);
     }
+    const QString trimmedTimestampField = protocolTemplate.timestampField.trimmed();
+    if (!trimmedTimestampField.isEmpty()) {
+        object.insert(QStringLiteral("timestampField"), trimmedTimestampField);
+    }
+    const double tsUnit =
+        (std::isfinite(protocolTemplate.timestampUnitSeconds) && protocolTemplate.timestampUnitSeconds > 0.0)
+            ? protocolTemplate.timestampUnitSeconds
+            : 0.001;
+    object.insert(QStringLiteral("timestampUnitSeconds"), tsUnit);
     return object;
 }
 

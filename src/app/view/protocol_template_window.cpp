@@ -347,6 +347,31 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     textScroll->setWidget(createTextEditorPage(textScroll));
     m_formatStack->addWidget(textScroll);
     inspectorLayout->addWidget(m_formatStack, 1);
+
+    auto *timestampRow = new QHBoxLayout;
+    timestampRow->setContentsMargins(0, 0, 0, 0);
+    timestampRow->setSpacing(6);
+    auto *timestampLabel = new CaptionLabel(AppI18n::text("时间轴"), inspectorCard);
+    m_timestampFieldCombo = new ComboBox(inspectorCard);
+    m_timestampFieldCombo->setObjectName(QStringLiteral("protocolTimestampFieldCombo"));
+    m_timestampFieldCombo->setFixedHeight(32);
+    m_timestampFieldCombo->setAccessibleName(AppI18n::text("时间轴字段"));
+    m_timestampFieldCombo->addItem(AppI18n::text("系统接收时间"), QIcon(), QString());
+    m_timestampUnitCombo = new ComboBox(inspectorCard);
+    m_timestampUnitCombo->setObjectName(QStringLiteral("protocolTimestampUnitCombo"));
+    m_timestampUnitCombo->setFixedHeight(32);
+    m_timestampUnitCombo->setMinimumWidth(88);
+    m_timestampUnitCombo->setAccessibleName(AppI18n::text("时间轴单位"));
+    m_timestampUnitCombo->addItem(QStringLiteral("ms"), QIcon(), QStringLiteral("ms"));
+    m_timestampUnitCombo->addItem(QStringLiteral("s"), QIcon(), QStringLiteral("s"));
+    m_timestampUnitCombo->addItem(QStringLiteral("μs"), QIcon(), QStringLiteral("us"));
+    m_timestampUnitCombo->addItem(AppI18n::text("采样序号"), QIcon(), QStringLiteral("sample"));
+    m_timestampUnitCombo->setEnabled(false);
+    timestampRow->addWidget(timestampLabel, 0, Qt::AlignVCenter);
+    timestampRow->addWidget(m_timestampFieldCombo, 1, Qt::AlignVCenter);
+    timestampRow->addWidget(m_timestampUnitCombo, 0, Qt::AlignVCenter);
+    inspectorLayout->addLayout(timestampRow);
+
     configurationLayout->addWidget(inspectorCard, 1);
     splitter->addWidget(listPanel);
     splitter->addWidget(configurationPanel);
@@ -356,6 +381,8 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     root->addWidget(splitter, 1);
     connect(m_formatSegment, &SegmentedWidget::currentItemChanged, this,
             [this](const QString &) { onTextConfigEdited(true); });
+    connect(m_timestampFieldCombo, &ComboBox::currentIndexChanged, this, [this](int) { onTextConfigEdited(false); });
+    connect(m_timestampUnitCombo, &ComboBox::currentIndexChanged, this, [this](int) { onTextConfigEdited(false); });
     connect(m_sectionCombo, &ComboBox::currentIndexChanged, this, [this](int index) {
         const QString kind = m_sectionCombo->itemData(index).toString();
         selectSection(kind, kind == QLatin1String("field") ? m_payloadEditor->selectedField() : -1);
@@ -379,6 +406,11 @@ ProtocolTemplateWindow::ProtocolTemplateWindow(QWidget *editor, QWidget *parent,
     if (m_internalPayloadEditor)
         connect(m_payloadEditor, &ProtocolPayloadEditor::changed, this, [this]() {
             m_payloadEditor->applyTo(m_protocolTemplate);
+            refreshTimestampFieldOptions(m_protocolTemplate);
+            if (m_timestampFieldCombo) {
+                m_protocolTemplate.timestampField = m_timestampFieldCombo->currentData().toString().trimmed();
+            }
+            emit changed();
             refreshGeneratedSample();
             updatePreview();
         });
@@ -542,7 +574,99 @@ void ProtocolTemplateWindow::syncTextFieldsFromTemplate(const AppProtocol::Proto
             addTextFieldRow(field);
         }
     }
+    refreshTimestampFieldOptions(protocolTemplate);
+    syncTimestampUnitCombo(protocolTemplate.timestampUnitSeconds);
     updateFormatModeUi();
+}
+
+void ProtocolTemplateWindow::applyTo(AppProtocol::ProtocolTemplate &protocolTemplate) const
+{
+    if (m_internalPayloadEditor && m_payloadEditor) {
+        m_payloadEditor->applyTo(protocolTemplate);
+    }
+    applyTextFieldsToTemplate(&protocolTemplate);
+}
+
+void ProtocolTemplateWindow::refreshTimestampFieldOptions(const AppProtocol::ProtocolTemplate &protocolTemplate)
+{
+    if (!m_timestampFieldCombo) {
+        return;
+    }
+    const QString desiredField = protocolTemplate.timestampField.trimmed();
+    QStringList fieldNames;
+    QSet<QString> seen;
+    if (protocolTemplate.format == AppProtocol::FrameFormat::Text) {
+        for (const AppProtocol::TextField &field : protocolTemplate.textFields) {
+            const QString name = field.name.simplified();
+            if (!name.isEmpty() && !seen.contains(name)) {
+                seen.insert(name);
+                fieldNames.append(name);
+            }
+        }
+    } else {
+        for (const AppPlot::BinaryField &field : protocolTemplate.payloadFields) {
+            const QString name = field.name.simplified();
+            if (!name.isEmpty() && !seen.contains(name)) {
+                seen.insert(name);
+                fieldNames.append(name);
+            }
+        }
+    }
+
+    const QSignalBlocker blocker(m_timestampFieldCombo);
+    m_timestampFieldCombo->clear();
+    m_timestampFieldCombo->addItem(AppI18n::text("系统接收时间"), QIcon(), QString());
+    for (const QString &name : fieldNames) {
+        m_timestampFieldCombo->addItem(name, QIcon(), name);
+    }
+    int matchedIndex = 0;
+    if (!desiredField.isEmpty()) {
+        for (int index = 1; index < m_timestampFieldCombo->count(); ++index) {
+            if (m_timestampFieldCombo->itemData(index).toString().compare(desiredField, Qt::CaseInsensitive) == 0) {
+                matchedIndex = index;
+                break;
+            }
+        }
+    }
+    m_timestampFieldCombo->setCurrentIndex(matchedIndex);
+    if (m_timestampUnitCombo) {
+        m_timestampUnitCombo->setEnabled(matchedIndex > 0);
+    }
+}
+
+double ProtocolTemplateWindow::currentTimestampUnitSeconds() const
+{
+    if (!m_timestampUnitCombo) {
+        return 0.001;
+    }
+    const QString key = m_timestampUnitCombo->currentData().toString();
+    if (key == QLatin1String("s") || key == QLatin1String("sample")) {
+        return 1.0;
+    }
+    if (key == QLatin1String("us")) {
+        return 0.000001;
+    }
+    return 0.001;
+}
+
+void ProtocolTemplateWindow::syncTimestampUnitCombo(double unitSeconds)
+{
+    if (!m_timestampUnitCombo) {
+        return;
+    }
+    const double normalized = (std::isfinite(unitSeconds) && unitSeconds > 0.0) ? unitSeconds : 0.001;
+    if (m_timestampUnitCombo->currentIndex() >= 0 && qFuzzyCompare(currentTimestampUnitSeconds(), normalized)) {
+        return;
+    }
+    QString targetKey = QStringLiteral("ms");
+    if (qFuzzyCompare(normalized, 1.0)) {
+        targetKey = QStringLiteral("s");
+    } else if (qFuzzyCompare(normalized, 0.000001)) {
+        targetKey = QStringLiteral("us");
+    }
+    const QSignalBlocker blocker(m_timestampUnitCombo);
+    const int idx = m_timestampUnitCombo->findData(targetKey);
+    m_timestampUnitCombo->setCurrentIndex(idx >= 0 ? idx : 0);
 }
 
 void ProtocolTemplateWindow::applyTextFieldsToTemplate(AppProtocol::ProtocolTemplate *protocolTemplate) const
@@ -592,6 +716,12 @@ void ProtocolTemplateWindow::applyTextFieldsToTemplate(AppProtocol::ProtocolTemp
             protocolTemplate->textFields.append(field);
         }
     }
+    if (m_timestampFieldCombo) {
+        protocolTemplate->timestampField = m_timestampFieldCombo->currentData().toString().trimmed();
+    }
+    if (m_timestampUnitCombo) {
+        protocolTemplate->timestampUnitSeconds = currentTimestampUnitSeconds();
+    }
 }
 
 void ProtocolTemplateWindow::updateFormatModeUi()
@@ -631,12 +761,20 @@ void ProtocolTemplateWindow::onTextConfigEdited(bool formatSwitched)
     QScopedValueRollback<bool> editGuard(m_inTextConfigEdit, true);
     const AppProtocol::FrameFormat previousFormat = m_protocolTemplate.format;
     applyTextFieldsToTemplate(&m_protocolTemplate);
+    refreshTimestampFieldOptions(m_protocolTemplate);
+    if (m_timestampFieldCombo) {
+        m_protocolTemplate.timestampField = m_timestampFieldCombo->currentData().toString().trimmed();
+    }
+    if (m_timestampUnitCombo) {
+        m_timestampUnitCombo->setEnabled(!m_protocolTemplate.timestampField.isEmpty());
+    }
     const bool formatChanged = formatSwitched && (previousFormat != m_protocolTemplate.format);
     updateFormatModeUi();
     if (formatChanged) {
         m_generatedSample = true;
     }
     emit textConfigChanged();
+    emit changed();
     if (m_generatedSample) {
         generateMatchingSample();
     } else {

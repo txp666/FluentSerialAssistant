@@ -63,6 +63,8 @@ struct ProtocolTemplate
     int textAddressColumn = -1;
     QString textChecksumMode = QStringLiteral("none");
     QVector<TextField> textFields;
+    QString timestampField;
+    double timestampUnitSeconds = 0.001;
 };
 
 struct ParseResult

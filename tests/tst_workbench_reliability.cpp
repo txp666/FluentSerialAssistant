@@ -1,5 +1,9 @@
 #include "app/core/script_runner.h"
 #include "app/serial/virtual_serial_pair.h"
+#include "app/view/data_table_window.h"
+#include "app/view/plot_measurement_overlay.h"
+#include "app/view/protocol_analysis_window.h"
+#include "app/view/quick_plot_window.h"
 #include "app/view/settings_page.h"
 #include "app/view/workbench/workbench_page_internal.h"
 #include "app/view/workbench_sessions_page.h"
@@ -952,6 +956,405 @@ class WorkbenchReliabilityTest : public QObject
         QVERIFY(!page.isFileSendActive());
         QVERIFY(page.sendCurrentPayload());
         QVERIFY(page.controlStatus().transmittedBytes > txBefore);
+    }
+
+    void anomalyTriggerCapturesPrePostSnapshotFreezesAndMarksPlots()
+    {
+        QTemporaryDir snapshotDir;
+        QVERIFY(snapshotDir.isValid());
+
+        WorkbenchPage page(nullptr, false, false);
+        AppProtocol::ProtocolTemplate proto;
+        proto.name = QStringLiteral("TriggerProto");
+        proto.format = AppProtocol::FrameFormat::Binary;
+        proto.header = QByteArray::fromHex("AA55");
+        proto.lengthOffset = 2;
+        proto.lengthSize = 1;
+        proto.lengthMode = AppProtocol::LengthMode::PayloadLength;
+        proto.commandOffset = 3;
+        proto.commandSize = 1;
+        proto.payloadOffset = 4;
+        proto.payloadLength = 2;
+        proto.checksumAlgorithm = QStringLiteral("crc16-modbus");
+        proto.checksumByteOrder = AppChecksum::ByteOrder::LittleEndian;
+        proto.checksumStart = 0;
+        proto.payloadFields = {
+            {QStringLiteral("temp"), 0, AppPlot::BinaryType::UInt16, AppPlot::ByteOrder::LittleEndian, 0.1, 0.0}};
+        page.m_protocolTemplates = {proto};
+        page.updateProtocolTemplateCombo(0);
+        page.m_protocolEnabledCheck->setChecked(true);
+        page.m_triggerSnapshotDir = snapshotDir.path();
+
+        page.showDataTableWindow();
+        QVERIFY(page.m_dataTableWindow);
+        QVERIFY(!page.m_dataTableWindow->isPaused());
+        auto *plotWindow = page.createQuickPlotWindow(AppProtocol::payloadParserConfig(proto), &proto);
+        QVERIFY(plotWindow);
+        page.showProtocolAnalysisWindow();
+        QVERIFY(page.m_protocolAnalysisWindow);
+
+        const auto buildFrame = [](quint16 rawTemp) {
+            QByteArray frame;
+            frame.append(QByteArray::fromHex("AA55"));
+            frame.append(char(2));
+            frame.append(char(0x01));
+            frame.append(static_cast<char>(rawTemp & 0xFF));
+            frame.append(static_cast<char>((rawTemp >> 8) & 0xFF));
+            const auto crc =
+                AppChecksum::calculate(frame, QStringLiteral("crc16-modbus"), AppChecksum::ByteOrder::LittleEndian);
+            frame.append(crc.bytes);
+            return frame;
+        };
+
+        // 1. CRC error trigger with pre/post window snapshot + auto-freeze.
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(200));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(250));
+
+        AppTrigger::Config crcConfig;
+        crcConfig.mode = AppTrigger::Mode::ProtocolError;
+        crcConfig.preWindowMs = 5000;
+        crcConfig.postWindowMs = 60;
+        crcConfig.singleShot = true;
+        crcConfig.autoFreeze = true;
+        crcConfig.autoSaveSnapshot = true;
+        QString err;
+        QVERIFY2(page.armAnomalyTrigger(crcConfig, &err), qPrintable(err));
+        QVERIFY(page.m_triggerArmed);
+
+        QByteArray badFrame = buildFrame(260);
+        badFrame[badFrame.size() - 1] = static_cast<char>(badFrame.back() ^ 0xFF);
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, badFrame);
+        QVERIFY(page.m_triggerPostPending);
+        QCOMPARE(plotWindow->measurementOverlay()->eventMarkers().size(), 1);
+        QVERIFY(plotWindow->measurementOverlay()->eventMarkers().first().label.startsWith(QStringLiteral("⚡ ")));
+        QCOMPARE(page.m_protocolAnalysisWindow->measurementOverlay()->eventMarkers().size(), 1);
+
+        // Append a post-trigger frame inside the post-window.
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(300));
+        QTRY_VERIFY_WITH_TIMEOUT(!page.m_triggerPostPending && page.m_triggerEvents.size() == 1, 2000);
+        QVERIFY(!page.m_triggerArmed);
+        QVERIFY(page.m_pauseCheck->isChecked());
+        QVERIFY(page.m_dataTableWindow->isPaused());
+        QVERIFY(plotWindow->isPaused());
+        QVERIFY(page.m_protocolAnalysisWindow->isPaused());
+
+        const AppTrigger::TriggerEvent &crcEvent = page.m_triggerEvents.first();
+        QCOMPARE(crcEvent.mode, AppTrigger::Mode::ProtocolError);
+        QVERIFY(!crcEvent.snapshotPath.isEmpty());
+        QVERIFY(QFileInfo::exists(crcEvent.snapshotPath));
+        QCOMPARE(crcEvent.capturedRecordCount, 4);
+
+        AppCapture::CaptureDocument snapDoc;
+        QVERIFY2(AppCapture::loadFromFile(crcEvent.snapshotPath, &snapDoc, &err), qPrintable(err));
+        int snapRecords = 0;
+        int snapTriggerEvents = 0;
+        for (const AppCapture::CaptureEntry &entry : snapDoc.entries) {
+            if (entry.kind == AppCapture::EntryKind::Record) {
+                ++snapRecords;
+            } else if (entry.kind == AppCapture::EntryKind::Event && entry.eventType == QStringLiteral("trigger")) {
+                ++snapTriggerEvents;
+            }
+        }
+        QCOMPARE(snapRecords, 4);
+        QCOMPARE(snapTriggerEvents, 1);
+
+        // 2. Field out-of-range trigger.
+        page.m_pauseCheck->setChecked(false);
+        page.m_dataTableWindow->setPaused(false);
+        plotWindow->setPaused(false);
+        page.m_protocolAnalysisWindow->setPaused(false);
+        AppTrigger::Config rangeConfig;
+        rangeConfig.mode = AppTrigger::Mode::FieldOutOfRange;
+        rangeConfig.fieldName = QStringLiteral("temp");
+        rangeConfig.minValue = 0.0;
+        rangeConfig.maxValue = 50.0;
+        rangeConfig.postWindowMs = 0;
+        rangeConfig.singleShot = true;
+        rangeConfig.autoFreeze = false;
+        rangeConfig.autoSaveSnapshot = false;
+        QVERIFY2(page.armAnomalyTrigger(rangeConfig, &err), qPrintable(err));
+
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(450)); // 45.0 -> in range
+        QCOMPARE(page.m_triggerEvents.size(), 1);
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, buildFrame(850)); // 85.0 -> out of range
+        QCOMPARE(page.m_triggerEvents.size(), 2);
+        QCOMPARE(page.m_triggerEvents.last().mode, AppTrigger::Mode::FieldOutOfRange);
+
+        // 3. Receive idle timeout trigger.
+        connectVirtualPort(page, VirtualSerialPair::portAName());
+        AppTrigger::Config timeoutConfig;
+        timeoutConfig.mode = AppTrigger::Mode::IdleTimeout;
+        timeoutConfig.idleTimeoutMs = 120;
+        timeoutConfig.postWindowMs = 0;
+        timeoutConfig.singleShot = true;
+        timeoutConfig.autoFreeze = false;
+        timeoutConfig.autoSaveSnapshot = false;
+        QVERIFY2(page.armAnomalyTrigger(timeoutConfig, &err), qPrintable(err));
+        QVERIFY(page.m_triggerIdleTimer.isActive());
+        QTRY_COMPARE_WITH_TIMEOUT(page.m_triggerEvents.size(), 3, 2000);
+        QCOMPARE(page.m_triggerEvents.last().mode, AppTrigger::Mode::IdleTimeout);
+    }
+
+    void captureReplayTimelineAndOfflineReparseUpdatesDecodedDataAndPlots()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const QString capturePath = folder.filePath(QStringLiteral("offline_reparse.fsacap"));
+
+        AppProtocol::ProtocolTemplate proto;
+        proto.name = QStringLiteral("ReplayProto");
+        proto.format = AppProtocol::FrameFormat::Binary;
+        proto.header = QByteArray::fromHex("AA55");
+        proto.lengthOffset = 2;
+        proto.lengthSize = 1;
+        proto.lengthMode = AppProtocol::LengthMode::PayloadLength;
+        proto.commandOffset = 3;
+        proto.commandSize = 1;
+        proto.payloadOffset = 4;
+        proto.payloadLength = 2;
+        proto.checksumAlgorithm = QStringLiteral("crc16-modbus");
+        proto.checksumByteOrder = AppChecksum::ByteOrder::LittleEndian;
+        proto.checksumStart = 0;
+        proto.payloadFields = {
+            {QStringLiteral("temp"), 0, AppPlot::BinaryType::UInt16, AppPlot::ByteOrder::LittleEndian, 0.1, 0.0}};
+
+        const auto buildFrame = [](quint16 rawTemp) {
+            QByteArray frame;
+            frame.append(QByteArray::fromHex("AA55"));
+            frame.append(char(2));
+            frame.append(char(0x01));
+            frame.append(static_cast<char>(rawTemp & 0xFF));
+            frame.append(static_cast<char>((rawTemp >> 8) & 0xFF));
+            const auto crc =
+                AppChecksum::calculate(frame, QStringLiteral("crc16-modbus"), AppChecksum::ByteOrder::LittleEndian);
+            frame.append(crc.bytes);
+            return frame;
+        };
+
+        const QDateTime t0 = QDateTime::currentDateTime();
+        AppCapture::CaptureHeader header;
+        header.version = 1;
+        header.createdAt = t0;
+        header.protocolTemplateName = proto.name;
+        header.protocolEnabled = true;
+
+        QVector<AppCapture::CaptureEntry> entries;
+        for (int i = 0; i < 3; ++i) {
+            AppCapture::CaptureEntry rec;
+            rec.kind = AppCapture::EntryKind::Record;
+            rec.offsetMs = i * 100;
+            rec.timestamp = t0.addMSecs(rec.offsetMs);
+            rec.direction = QStringLiteral("rx");
+            rec.bytes = buildFrame(static_cast<quint16>((i + 1) * 100)); // 10.0, 20.0, 30.0
+            entries.append(rec);
+            if (i == 1) {
+                AppCapture::CaptureEntry ev;
+                ev.kind = AppCapture::EntryKind::Event;
+                ev.offsetMs = 150;
+                ev.timestamp = t0.addMSecs(150);
+                ev.eventType = QStringLiteral("trigger");
+                ev.detail = QStringLiteral("Manual marker");
+                entries.append(ev);
+            }
+        }
+        QString err;
+        QVERIFY2(AppCapture::saveToFile(capturePath, header, entries, &err), qPrintable(err));
+
+        WorkbenchPage page(nullptr, false, false);
+        page.m_protocolTemplates = {proto};
+        page.updateProtocolTemplateCombo(0);
+        page.m_protocolEnabledCheck->setChecked(true);
+        auto *plotWindow = page.createQuickPlotWindow(AppProtocol::payloadParserConfig(proto), &proto);
+        QVERIFY(plotWindow);
+        auto *plot = plotWindow->findChild<FluentQt::RealtimePlotWidget *>();
+        QVERIFY(plot);
+
+        QVERIFY2(page.loadCaptureFile(capturePath, &err, false), qPrintable(err));
+        QVERIFY(page.m_replayLoaded);
+        QVERIFY(page.m_replayBar && !page.m_replayBar->isHidden());
+        QCOMPARE(page.m_replayPlayButton->height(), 32);
+        QCOMPARE(page.m_replayStepButton->height(), 32);
+        QCOMPARE(page.m_replayResetButton->height(), 32);
+        QCOMPARE(page.m_replaySpeedCombo->height(), 32);
+        QCOMPARE(page.m_replayReparseButton->height(), 32);
+        QCOMPARE(page.m_replayCloseButton->height(), 32);
+        QCOMPARE(page.m_replaySlider->maximum(), 3);
+        QCOMPARE(page.m_replaySlider->value(), 0);
+        QVERIFY(page.m_records.isEmpty());
+
+        // Step one record forward.
+        page.m_replayStepButton->click();
+        QCOMPARE(page.m_replayRecordCursor, 1);
+        QCOMPARE(page.m_replaySlider->value(), 1);
+        QCOMPARE(page.m_records.size(), 1);
+        QCOMPARE(plot->points(), QVector<QPointF>({QPointF(0, 10.0)}));
+
+        // Seek via slider to the end (3 records).
+        page.m_replaySlider->setValue(3);
+        QCOMPARE(page.m_replayRecordCursor, 3);
+        QCOMPARE(page.m_records.size(), 3);
+        QCOMPARE(plot->points(), QVector<QPointF>({QPointF(0, 10.0), QPointF(1, 20.0), QPointF(2, 30.0)}));
+        QCOMPARE(plotWindow->measurementOverlay()->eventMarkers().size(), 1);
+        QVERIFY(
+            plotWindow->measurementOverlay()->eventMarkers().first().label.contains(QStringLiteral("Manual marker")));
+
+        // Edit the protocol template scale (0.1 -> 1.0) and save -> automatic offline re-parse.
+        AppProtocol::ProtocolTemplate updatedProto = proto;
+        updatedProto.payloadFields[0].scale = 1.0;
+        page.fillProtocolTemplateEditor(updatedProto);
+        page.saveCurrentProtocolTemplate();
+
+        QCOMPARE(page.m_records.size(), 3);
+        QCOMPARE(plot->points(), QVector<QPointF>({QPointF(0, 100.0), QPointF(1, 200.0), QPointF(2, 300.0)}));
+
+        page.m_replayCloseButton->click();
+        QVERIFY(!page.m_replayLoaded);
+        QVERIFY(page.m_replayBar->isHidden());
+    }
+
+    void onlineBaudSwitchAndSignalPulseControlsWorkWhileConnected()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        QVERIFY(page.m_signalPanel && page.m_signalPanel->isHidden());
+        QVERIFY(page.m_pinStatusLabel && page.m_pinStatusLabel->text() == QStringLiteral("—"));
+        QVERIFY(page.m_resetPulseButton && !page.m_resetPulseButton->isEnabled());
+        QVERIFY(page.m_sendBreakButton && !page.m_sendBreakButton->isEnabled());
+        QCOMPARE(page.m_signalPanelToggle->height(), 32);
+        QCOMPARE(page.m_resetPulseButton->height(), 32);
+        QCOMPARE(page.m_sendBreakButton->height(), 32);
+        QCOMPARE(page.m_cancelReconnectButton->height(), 32);
+
+        connectVirtualPort(page, VirtualSerialPair::portAName());
+        QVERIFY(page.m_baudCombo->isEnabled());
+        QVERIFY(!page.m_portCombo->isEnabled());
+        QVERIFY(page.m_resetPulseButton->isEnabled());
+        QVERIFY(page.m_sendBreakButton->isEnabled());
+
+        page.m_baudCombo->setCurrentText(QStringLiteral("921600"));
+        QVERIFY(page.m_serial.isOpen());
+        QCOMPARE(page.m_lastConfig.baudRate, 921600);
+        QCOMPARE(AppSettings().value(QStringLiteral("serial/baudRate")).toInt(), 921600);
+
+        page.m_baudCombo->setCurrentText(QStringLiteral("0"));
+        QVERIFY(page.m_serial.isOpen());
+        QCOMPARE(page.m_lastConfig.baudRate, 921600);
+        QCOMPARE(page.m_baudCombo->currentText(), QStringLiteral("921600"));
+
+        page.m_signalPanelToggle->click();
+        QVERIFY(!page.m_signalPanel->isHidden());
+        QVERIFY(page.m_pinStatusLabel->text().contains(QStringLiteral("CTS")));
+        QVERIFY(page.m_pinStatusLabel->text().contains(QStringLiteral("DSR")));
+        QVERIFY(page.m_pinStatusLabel->text().contains(QStringLiteral("DCD")));
+        QVERIFY(page.m_pinStatusLabel->text().contains(QStringLiteral("RI")));
+
+        QString err;
+        QVERIFY2(page.m_serial.sendBreakPulse(100, &err), qPrintable(err));
+        QVERIFY(err.isEmpty());
+        page.m_sendBreakButton->click();
+        QVERIFY(page.m_serial.isOpen());
+
+        const bool initialDtr = page.m_dtrCheck->isChecked();
+        page.m_resetPulseButton->click();
+        QVERIFY(!page.m_resetPulseButton->isEnabled());
+        QCOMPARE(page.m_dtrCheck->isChecked(), !initialDtr);
+        QTRY_VERIFY_WITH_TIMEOUT(page.m_resetPulseButton->isEnabled(), 1000);
+        QCOMPARE(page.m_dtrCheck->isChecked(), initialDtr);
+
+        page.m_connectButton->click();
+        QVERIFY(!page.m_serial.isOpen());
+        QCOMPARE(page.m_pinStatusLabel->text(), QStringLiteral("—"));
+        QVERIFY(!page.m_resetPulseButton->isEnabled());
+        QVERIFY(!page.m_sendBreakButton->isEnabled());
+    }
+
+    void persistentReconnectBarAppearsAndCancelsAutoReconnect()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        connectVirtualPort(page, VirtualSerialPair::portAName());
+        QVERIFY(page.m_reconnectBar && page.m_reconnectBar->isHidden());
+
+        page.m_autoReconnectCheck->setChecked(true);
+        page.m_manualDisconnect = false;
+        page.m_serial.closePort();
+
+        QVERIFY(page.m_reconnectTimer.isActive());
+        QVERIFY(!page.m_reconnectBar->isHidden());
+        QVERIFY(page.m_reconnectStatusLabel->text().contains(VirtualSerialPair::portAName()));
+
+        page.m_cancelReconnectButton->click();
+        QVERIFY(!page.m_reconnectTimer.isActive());
+        QVERIFY(page.m_reconnectBar->isHidden());
+    }
+
+    void savedPacketsProtectDraftSupportDoubleClickBatchDelayAndCap()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        WorkbenchPage peer(nullptr, false, false);
+        connectVirtualPort(page, VirtualSerialPair::portAName());
+        connectVirtualPort(peer, VirtualSerialPair::portBName());
+
+        page.m_packetNameEdit->setText(QStringLiteral("P1"));
+        page.m_packetPayloadEdit->setPlainText(QStringLiteral("HELLO_1"));
+        page.saveCurrentPacket();
+        page.m_packetNameEdit->setText(QStringLiteral("P2"));
+        page.m_packetPayloadEdit->setPlainText(QStringLiteral("HELLO_2"));
+        page.saveCurrentPacket();
+        QCOMPARE(page.m_sendPackets.size(), 2);
+
+        page.m_sendEdit->setPlainText(QStringLiteral("UNSAVED_DRAFT"));
+        page.m_hexSendCheck->setChecked(false);
+
+        page.m_packetList->setCurrentRow(0);
+        QCOMPARE(page.m_packetPayloadEdit->toPlainText(), QStringLiteral("HELLO_1"));
+        QCOMPARE(page.m_sendEdit->toPlainText(), QStringLiteral("UNSAVED_DRAFT"));
+
+        page.m_packetList->setCurrentRow(1);
+        QCOMPARE(page.m_packetPayloadEdit->toPlainText(), QStringLiteral("HELLO_2"));
+        QCOMPARE(page.m_sendEdit->toPlainText(), QStringLiteral("UNSAVED_DRAFT"));
+
+        page.m_packetLoadButton->click();
+        QCOMPARE(page.m_sendEdit->toPlainText(), QStringLiteral("HELLO_2"));
+
+        emit page.m_packetList->itemDoubleClicked(page.m_packetList->item(0));
+        QTRY_COMPARE(peer.controlRecords(10, QStringLiteral("rx")).size(), 1);
+        QCOMPARE(peer.controlRecords(10, QStringLiteral("rx")).last().bytes, QByteArrayLiteral("HELLO_1"));
+
+        const int rxBefore = peer.controlRecords(100, QStringLiteral("rx")).size();
+        page.m_packetList->selectAll();
+        setNumberEditValue(page.m_packetBatchDelayEdit, 40, 0, 60000);
+        QElapsedTimer batchTimer;
+        batchTimer.start();
+        page.m_packetBatchSendButton->click();
+        QCOMPARE(page.m_pendingBatchPackets.size(), 1);
+        QVERIFY(page.m_packetBatchTimer.isActive());
+
+        QTRY_VERIFY_WITH_TIMEOUT(page.m_pendingBatchPackets.isEmpty(), 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(peer.controlRecords(100, QStringLiteral("rx")).size(), rxBefore + 2, 2000);
+        QVERIFY2(batchTimer.elapsed() >= 30,
+                 qPrintable(QStringLiteral("Batch elapsed %1 ms").arg(batchTimer.elapsed())));
+        const auto rxAfter = peer.controlRecords(100, QStringLiteral("rx"));
+        QCOMPARE(rxAfter.at(rxBefore).bytes, QByteArrayLiteral("HELLO_1"));
+        QCOMPARE(rxAfter.at(rxBefore + 1).bytes, QByteArrayLiteral("HELLO_2"));
+
+        for (int i = page.m_sendPackets.size(); i < MaxSendPacketItems; ++i) {
+            WorkbenchPage::SendPacket pkt;
+            pkt.name = QStringLiteral("Cap_%1").arg(i + 1);
+            pkt.mode = QStringLiteral("text");
+            pkt.payload = QStringLiteral("DATA_%1").arg(i + 1);
+            pkt.lineEnding = QStringLiteral("none");
+            pkt.enabled = true;
+            page.m_sendPackets.append(pkt);
+        }
+        page.updatePacketTable();
+        QCOMPARE(page.m_sendPackets.size(), MaxSendPacketItems);
+        const QStringList existingNames = packetNames(page);
+
+        page.m_packetGroupEdit->clear();
+        page.m_packetNameEdit->setText(QStringLiteral("Overflow101"));
+        page.m_packetPayloadEdit->setPlainText(QStringLiteral("SHOULD_NOT_REPLACE"));
+        page.saveCurrentPacket();
+        QCOMPARE(page.m_sendPackets.size(), MaxSendPacketItems);
+        QCOMPARE(packetNames(page), existingNames);
     }
 };
 

@@ -1,6 +1,9 @@
 #include "app/view/data_table_model.h"
 
+#include "app/core/checksum_utils.h"
+#include "app/core/frame_inspector.h"
 #include "app/core/hex_utils.h"
+#include "app/core/protocol_template.h"
 
 #include <QtCore/QPersistentModelIndex>
 #include <QtTest/QAbstractItemModelTester>
@@ -51,6 +54,10 @@ class DataTableModelTest : public QObject
     void emptyFilterDoesNotBuildSearchText();
     void lazyBytesFormattingAndChecksumConfigUpdatesInPlace();
     void spaceInsensitiveHexFilterMatchesBytesAndSpacedHex();
+    void rawBytesRoleReturnsRecordBytes();
+    void frameInspectorBinaryValidBadChecksumAndTruncated();
+    void frameInspectorTextWithNmeaChecksumAndFields();
+    void frameDiffModifiedAddedAndRemovedBytes();
 };
 
 void DataTableModelTest::displayAndReset()
@@ -369,6 +376,258 @@ void DataTableModelTest::spaceInsensitiveHexFilterMatchesBytesAndSpacedHex()
 
     proxy.setFilters(QStringLiteral("cafe"), QStringLiteral("all"));
     QCOMPARE(proxy.rowCount(), 0);
+}
+
+void DataTableModelTest::rawBytesRoleReturnsRecordBytes()
+{
+    DataTableModel model;
+    DataTableFilterModel proxy;
+    proxy.setSourceModel(&model);
+
+    DataTableRecord row;
+    row.recordIndex = 7;
+    row.timestamp = QDateTime::fromMSecsSinceEpoch(1700000001000);
+    row.direction = QStringLiteral("RX");
+    row.bytes = QByteArray::fromHex("AA550102");
+    model.setRecords({row});
+
+    QCOMPARE(model.index(0, 0).data(DataTableModel::RawBytesRole).toByteArray(), row.bytes);
+    QCOMPARE(proxy.index(0, 0).data(DataTableModel::RawBytesRole).toByteArray(), row.bytes);
+}
+
+void DataTableModelTest::frameInspectorBinaryValidBadChecksumAndTruncated()
+{
+    AppProtocol::ProtocolTemplate tpl;
+    tpl.name = QStringLiteral("SensorBin");
+    tpl.format = AppProtocol::FrameFormat::Binary;
+    tpl.header = QByteArray::fromHex("AA55");
+    tpl.addressOffset = 2;
+    tpl.addressSize = 1;
+    tpl.lengthOffset = 3;
+    tpl.lengthSize = 1;
+    tpl.lengthMode = AppProtocol::LengthMode::PayloadLength;
+    tpl.lengthByteOrder = AppChecksum::ByteOrder::BigEndian;
+    tpl.commandOffset = 4;
+    tpl.commandSize = 1;
+    tpl.payloadOffset = 5;
+    tpl.payloadLength = 0;
+    tpl.checksumAlgorithm = QStringLiteral("crc16-modbus");
+    tpl.checksumByteOrder = AppChecksum::ByteOrder::LittleEndian;
+    tpl.checksumStart = 0;
+    tpl.trailer = QByteArray::fromHex("0D0A");
+    tpl.payloadFields = {
+        {QStringLiteral("Temp"), 0, AppPlot::BinaryType::Int16, AppPlot::ByteOrder::LittleEndian, 0.1, -5.0},
+        {QStringLiteral("Flag"), 2, AppPlot::BinaryType::UInt8, AppPlot::ByteOrder::LittleEndian, 1.0, 0.0},
+    };
+
+    // Header(AA55) Addr(07) Len(03) Cmd(10) Payload(04 01 => 260*0.1-5=21, 2A => 42)
+    QByteArray body = QByteArray::fromHex("AA5507031004012A");
+    const AppChecksum::ChecksumResult crc = AppChecksum::calculate(body, tpl.checksumAlgorithm, tpl.checksumByteOrder);
+    QVERIFY(crc.ok);
+    const QByteArray validFrame = body + crc.bytes + tpl.trailer;
+
+    const AppInspector::FrameInspection none = AppInspector::inspectFrame(validFrame, nullptr);
+    QVERIFY(!none.hasTemplate);
+    QVERIFY(none.fields.isEmpty());
+
+    const AppInspector::FrameInspection valid = AppInspector::inspectFrame(validFrame, &tpl);
+    QVERIFY(valid.hasTemplate);
+    QCOMPARE(valid.templateName, tpl.name);
+    QVERIFY(valid.frameValid);
+    QVERIFY(valid.checksumChecked);
+    QVERIFY(valid.checksumValid);
+    QCOMPARE(valid.fields.size(), 9);
+
+    auto findByName = [](const AppInspector::FrameInspection &inspection, const QString &name) {
+        for (const AppInspector::InspectedField &field : inspection.fields) {
+            if (field.name == name) {
+                return field;
+            }
+        }
+        return AppInspector::InspectedField{};
+    };
+
+    const AppInspector::InspectedField tempField = findByName(valid, QStringLiteral("Temp"));
+    QCOMPARE(tempField.byteOffset, 5);
+    QCOMPARE(tempField.byteLength, 2);
+    QCOMPARE(tempField.rawText, QStringLiteral("04 01"));
+    QCOMPARE(tempField.decodedText, QStringLiteral("21"));
+    QVERIFY(tempField.ok);
+
+    const AppInspector::InspectedField flagField = findByName(valid, QStringLiteral("Flag"));
+    QCOMPARE(flagField.byteOffset, 7);
+    QCOMPARE(flagField.byteLength, 1);
+    QCOMPARE(flagField.decodedText, QStringLiteral("42"));
+    QVERIFY(flagField.ok);
+
+    const AppInspector::InspectedField checksumField = valid.fields.at(7);
+    QCOMPARE(checksumField.byteOffset, 8);
+    QCOMPARE(checksumField.byteLength, 2);
+    QVERIFY(checksumField.ok);
+    QCOMPARE(checksumField.decodedText, QStringLiteral("OK"));
+
+    const AppInspector::InspectedField trailerField = valid.fields.at(8);
+    QCOMPARE(trailerField.byteOffset, 10);
+    QCOMPARE(trailerField.byteLength, 2);
+    QVERIFY(trailerField.ok);
+
+    // Bad checksum frame
+    QByteArray badFrame = validFrame;
+    badFrame[8] = static_cast<char>(badFrame.at(8) ^ 0xFF);
+    const AppInspector::FrameInspection bad = AppInspector::inspectFrame(badFrame, &tpl);
+    QVERIFY(bad.hasTemplate);
+    QVERIFY(!bad.frameValid);
+    QVERIFY(bad.checksumChecked);
+    QVERIFY(!bad.checksumValid);
+    const AppInspector::InspectedField badChecksum = bad.fields.at(7);
+    QVERIFY(!badChecksum.ok);
+    QVERIFY(badChecksum.decodedText.contains(QStringLiteral("ERR")));
+    QVERIFY(badChecksum.decodedText.contains(bytesToHex(crc.bytes)));
+
+    // Truncated frame must clamp every span safely within [0, frame.size()]
+    const QByteArray truncated = validFrame.left(6);
+    const AppInspector::FrameInspection trunc = AppInspector::inspectFrame(truncated, &tpl);
+    QVERIFY(trunc.hasTemplate);
+    QVERIFY(!trunc.frameValid);
+    for (const AppInspector::InspectedField &field : trunc.fields) {
+        QVERIFY(field.byteOffset >= 0);
+        QVERIFY(field.byteLength >= 0);
+        QVERIFY(field.byteOffset + field.byteLength <= truncated.size());
+    }
+    QVERIFY(!findByName(trunc, QStringLiteral("Temp")).ok);
+    QVERIFY(!findByName(trunc, QStringLiteral("Flag")).ok);
+    QVERIFY(!trunc.fields.at(7).ok);
+    QVERIFY(!trunc.fields.at(8).ok);
+}
+
+void DataTableModelTest::frameInspectorTextWithNmeaChecksumAndFields()
+{
+    AppProtocol::ProtocolTemplate tpl;
+    tpl.name = QStringLiteral("MotorText");
+    tpl.format = AppProtocol::FrameFormat::Text;
+    tpl.textPrefix = QStringLiteral("$MOTOR,");
+    tpl.textDelimiter = QStringLiteral(",");
+    tpl.textTerminator = QStringLiteral("\n");
+    tpl.textAddressColumn = 0;
+    tpl.textChecksumMode = QStringLiteral("nmea-xor");
+    tpl.textFields = {
+        {QStringLiteral("Speed"), 1, 0.5, 10.0},
+        {QStringLiteral("Temp"), 2, 1.0, 0.0},
+    };
+
+    const QByteArray content = QByteArrayLiteral("$MOTOR,02,100,36.5");
+    quint8 xorVal = 0;
+    for (qsizetype i = 1; i < content.size(); ++i) {
+        xorVal ^= static_cast<quint8>(content.at(i));
+    }
+    const QString expectedHex = QStringLiteral("%1").arg(xorVal, 2, 16, QLatin1Char('0')).toUpper();
+    const QByteArray validFrame = content + QByteArrayLiteral("*") + expectedHex.toLatin1() + QByteArrayLiteral("\n");
+
+    const AppInspector::FrameInspection valid = AppInspector::inspectFrame(validFrame, &tpl);
+    QVERIFY(valid.hasTemplate);
+    QVERIFY(valid.frameValid);
+    QVERIFY(valid.checksumChecked);
+    QVERIFY(valid.checksumValid);
+
+    // Prefix "$MOTOR," at [0, 7)
+    QCOMPARE(valid.fields.at(0).byteOffset, 0);
+    QCOMPARE(valid.fields.at(0).byteLength, 7);
+    QVERIFY(valid.fields.at(0).ok);
+
+    // Address "02" at [7, 2)
+    QCOMPARE(valid.fields.at(1).byteOffset, 7);
+    QCOMPARE(valid.fields.at(1).byteLength, 2);
+    QCOMPARE(valid.fields.at(1).decodedText, QStringLiteral("02"));
+    QVERIFY(valid.fields.at(1).ok);
+
+    // Speed "100" at [10, 3) -> 100 * 0.5 + 10 = 60
+    QCOMPARE(valid.fields.at(2).name, QStringLiteral("Speed"));
+    QCOMPARE(valid.fields.at(2).byteOffset, 10);
+    QCOMPARE(valid.fields.at(2).byteLength, 3);
+    QCOMPARE(valid.fields.at(2).decodedText, QStringLiteral("60"));
+    QVERIFY(valid.fields.at(2).ok);
+
+    // Temp "36.5" at [14, 4)
+    QCOMPARE(valid.fields.at(3).name, QStringLiteral("Temp"));
+    QCOMPARE(valid.fields.at(3).byteOffset, 14);
+    QCOMPARE(valid.fields.at(3).byteLength, 4);
+    QCOMPARE(valid.fields.at(3).decodedText, QStringLiteral("36.5"));
+    QVERIFY(valid.fields.at(3).ok);
+
+    // NMEA checksum "*XX" at [18, 3)
+    QCOMPARE(valid.fields.at(4).byteOffset, 18);
+    QCOMPARE(valid.fields.at(4).byteLength, 3);
+    QCOMPARE(valid.fields.at(4).decodedText, QStringLiteral("OK"));
+    QVERIFY(valid.fields.at(4).ok);
+
+    // Bad NMEA checksum
+    const QString wrongHex = QStringLiteral("%1").arg(xorVal ^ 0xFF, 2, 16, QLatin1Char('0')).toUpper();
+    const QByteArray badFrame = content + QByteArrayLiteral("*") + wrongHex.toLatin1() + QByteArrayLiteral("\n");
+    const AppInspector::FrameInspection bad = AppInspector::inspectFrame(badFrame, &tpl);
+    QVERIFY(!bad.frameValid);
+    QVERIFY(bad.checksumChecked);
+    QVERIFY(!bad.checksumValid);
+    QVERIFY(!bad.fields.at(4).ok);
+    QVERIFY(bad.fields.at(4).decodedText.contains(QStringLiteral("ERR")));
+    QVERIFY(bad.fields.at(4).decodedText.contains(expectedHex));
+}
+
+void DataTableModelTest::frameDiffModifiedAddedAndRemovedBytes()
+{
+    const QByteArray same = QByteArray::fromHex("010203");
+    const AppInspector::FrameDiff noDiff = AppInspector::diffFrames(same, same);
+    QCOMPARE(noDiff.changedBytes, 0);
+    QCOMPARE(noDiff.changedBits, 0);
+    QCOMPARE(noDiff.lengthDelta, 0);
+    QCOMPARE(noDiff.currentByteKinds.size(), 3);
+    QVERIFY(noDiff.changes.isEmpty());
+
+    // Modified byte with MSB->LSB bit transitions: 0x04 -> 0x80 => XOR 0x84 => b7:0→1, b2:1→0
+    const QByteArray baseMod = QByteArray::fromHex("01040F");
+    const QByteArray curMod = QByteArray::fromHex("01800F");
+    const AppInspector::FrameDiff modDiff = AppInspector::diffFrames(curMod, baseMod);
+    QCOMPARE(modDiff.changedBytes, 1);
+    QCOMPARE(modDiff.changedBits, 2);
+    QCOMPARE(modDiff.lengthDelta, 0);
+    QCOMPARE(modDiff.currentByteKinds.at(0), AppInspector::ByteDiffKind::Unchanged);
+    QCOMPARE(modDiff.currentByteKinds.at(1), AppInspector::ByteDiffKind::Modified);
+    QCOMPARE(modDiff.currentByteKinds.at(2), AppInspector::ByteDiffKind::Unchanged);
+    QCOMPARE(modDiff.changes.size(), 1);
+    QCOMPARE(modDiff.changes.first().offset, 1);
+    QCOMPARE(modDiff.changes.first().kind, AppInspector::ByteDiffKind::Modified);
+    QCOMPARE(modDiff.changes.first().baselineByte, 0x04);
+    QCOMPARE(modDiff.changes.first().currentByte, 0x80);
+    QCOMPARE(modDiff.changes.first().xorMask, quint8(0x84));
+    QCOMPARE(modDiff.changes.first().changedBitCount, 2);
+    QCOMPARE(modDiff.changes.first().bitTransitions, QStringLiteral("b7:0→1, b2:1→0"));
+
+    // Added bytes
+    const QByteArray baseShort = QByteArray::fromHex("AA55");
+    const QByteArray curLong = QByteArray::fromHex("AA550102");
+    const AppInspector::FrameDiff addDiff = AppInspector::diffFrames(curLong, baseShort);
+    QCOMPARE(addDiff.changedBytes, 2);
+    QCOMPARE(addDiff.changedBits, 0);
+    QCOMPARE(addDiff.lengthDelta, 2);
+    QCOMPARE(addDiff.currentByteKinds.size(), 4);
+    QCOMPARE(addDiff.currentByteKinds.at(2), AppInspector::ByteDiffKind::Added);
+    QCOMPARE(addDiff.currentByteKinds.at(3), AppInspector::ByteDiffKind::Added);
+    QCOMPARE(addDiff.changes.size(), 2);
+    QCOMPARE(addDiff.changes.at(0).offset, 2);
+    QCOMPARE(addDiff.changes.at(0).kind, AppInspector::ByteDiffKind::Added);
+    QCOMPARE(addDiff.changes.at(0).baselineByte, -1);
+    QCOMPARE(addDiff.changes.at(0).currentByte, 0x01);
+
+    // Removed bytes
+    const AppInspector::FrameDiff remDiff = AppInspector::diffFrames(baseShort, curLong);
+    QCOMPARE(remDiff.changedBytes, 2);
+    QCOMPARE(remDiff.changedBits, 0);
+    QCOMPARE(remDiff.lengthDelta, -2);
+    QCOMPARE(remDiff.currentByteKinds.size(), 2);
+    QCOMPARE(remDiff.changes.size(), 2);
+    QCOMPARE(remDiff.changes.at(0).offset, 2);
+    QCOMPARE(remDiff.changes.at(0).kind, AppInspector::ByteDiffKind::Removed);
+    QCOMPARE(remDiff.changes.at(0).baselineByte, 0x01);
+    QCOMPARE(remDiff.changes.at(0).currentByte, -1);
 }
 
 QTEST_GUILESS_MAIN(DataTableModelTest)

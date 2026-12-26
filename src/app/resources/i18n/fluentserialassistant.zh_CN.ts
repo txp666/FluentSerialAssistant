@@ -3519,6 +3519,666 @@
         <source>文件发送进行中，请等待完成或先取消文件发送</source>
         <translation>文件发送进行中，请等待完成或先取消文件发送</translation>
     </message>
+    <message>
+        <source>帧长度不足</source>
+        <translation>帧长度不足</translation>
+    </message>
+    <message>
+        <source>不匹配（预期 %1）</source>
+        <translation>不匹配（预期 %1）</translation>
+    </message>
+    <message>
+        <source>超出帧范围</source>
+        <translation>超出帧范围</translation>
+    </message>
+    <message>
+        <source>帧长度不足（%1/%2 B）</source>
+        <translation>帧长度不足（%1/%2 B）</translation>
+    </message>
+    <message>
+        <source>超出载荷范围</source>
+        <translation>超出载荷范围</translation>
+    </message>
+    <message>
+        <source>新增字节</source>
+        <translation>新增字节</translation>
+    </message>
+    <message>
+        <source>删除字节</source>
+        <translation>删除字节</translation>
+    </message>
+    <message>
+        <source>帧检查器</source>
+        <translation>帧检查器</translation>
+    </message>
+    <message>
+        <source>选择一条数据帧以查看字节结构与差异</source>
+        <translation>选择一条数据帧以查看字节结构与差异</translation>
+    </message>
+    <message>
+        <source>跟随当前模板</source>
+        <translation>跟随当前模板</translation>
+    </message>
+    <message>
+        <source>对比上一帧</source>
+        <translation>对比上一帧</translation>
+    </message>
+    <message>
+        <source>对比基准帧</source>
+        <translation>对比基准帧</translation>
+    </message>
+    <message>
+        <source>设为基准</source>
+        <translation>设为基准</translation>
+    </message>
+    <message>
+        <source>清除基准</source>
+        <translation>清除基准</translation>
+    </message>
+    <message>
+        <source>协议字段</source>
+        <translation>协议字段</translation>
+    </message>
+    <message>
+        <source>字节/位差异</source>
+        <translation>字节/位差异</translation>
+    </message>
+    <message>
+        <source>分段/字段</source>
+        <translation>分段/字段</translation>
+    </message>
+    <message>
+        <source>原始值</source>
+        <translation>原始值</translation>
+    </message>
+    <message>
+        <source>基准 → 当前</source>
+        <translation>基准 → 当前</translation>
+    </message>
+    <message>
+        <source>位变化</source>
+        <translation>位变化</translation>
+    </message>
+    <message>
+        <source>未启用</source>
+        <translation>未启用</translation>
+    </message>
+    <message>
+        <source>#%1 · %2 · %3 B · 整帧校验 %4 · 协议校验 %5</source>
+        <translation>#%1 · %2 · %3 B · 整帧校验 %4 · 协议校验 %5</translation>
+    </message>
+    <message>
+        <source>对比 #%1：无差异</source>
+        <translation>对比 #%1：无差异</translation>
+    </message>
+    <message>
+        <source>对比 #%1：%2 B / %3 bit 变化 (Δlen %4)</source>
+        <translation>对比 #%1：%2 B / %3 bit 变化 (Δlen %4)</translation>
+    </message>
+    <message>
+        <source>未设置基准帧</source>
+        <translation>未设置基准帧</translation>
+    </message>
+    <message>
+        <source>无上一帧可对比</source>
+        <translation>无上一帧可对比</translation>
+    </message>
+    <message>
+        <source>无字节数据</source>
+        <translation>无字节数据</translation>
+    </message>
+    <message>
+        <source>… 已截断显示前 %1 / %2 B</source>
+        <translation>… 已截断显示前 %1 / %2 B</translation>
+    </message>
+    <message>
+        <source>设为对比基准帧</source>
+        <translation>设为对比基准帧</translation>
+    </message>
+    <message>
+        <source>%1 %2 点: Min %3 / Max %4 / Avg %5 / Pk-Pk %6</source>
+        <translation>%1 %2 点: Min %3 / Max %4 / Avg %5 / Pk-Pk %6</translation>
+    </message>
+    <message>
+        <source>PNG 图像 (*.png)</source>
+        <translation>PNG 图像 (*.png)</translation>
+    </message>
+    <message>
+        <source>保存图像失败</source>
+        <translation>保存图像失败</translation>
+    </message>
+    <message>
+        <source>区间</source>
+        <translation>区间</translation>
+    </message>
+    <message>
+        <source>导出 PNG</source>
+        <translation>导出 PNG</translation>
+    </message>
+    <message>
+        <source>导出协议数据 CSV</source>
+        <translation>导出协议数据 CSV</translation>
+    </message>
+    <message>
+        <source>导出波形图像</source>
+        <translation>导出波形图像</translation>
+    </message>
+    <message>
+        <source>当前还没有可导出的协议数据</source>
+        <translation>当前还没有可导出的协议数据</translation>
+    </message>
+    <message>
+        <source>当前还没有可导出的波形图像</source>
+        <translation>当前还没有可导出的波形图像</translation>
+    </message>
+    <message>
+        <source>暂无波形数据</source>
+        <translation>暂无波形数据</translation>
+    </message>
+    <message>
+        <source>暂无解析数据</source>
+        <translation>暂无解析数据</translation>
+    </message>
+    <message>
+        <source>清除游标</source>
+        <translation>清除游标</translation>
+    </message>
+    <message>
+        <source>游标</source>
+        <translation>游标</translation>
+    </message>
+    <message>
+        <source>游标测量：开启游标模式或 Shift+左键设 A / Alt+左键设 B</source>
+        <translation>游标测量：开启游标模式或 Shift+左键设 A / Alt+左键设 B</translation>
+    </message>
+    <message>
+        <source>视窗</source>
+        <translation>视窗</translation>
+    </message>
+    <message>
+        <source>脚本等待接口不可用</source>
+        <translation>脚本等待接口不可用</translation>
+    </message>
+    <message>
+        <source>等待匹配模式无效</source>
+        <translation>等待匹配模式无效</translation>
+    </message>
+    <message>
+        <source>等待匹配内容不能为空</source>
+        <translation>等待匹配内容不能为空</translation>
+    </message>
+    <message>
+        <source>HEX 匹配内容无效</source>
+        <translation>HEX 匹配内容无效</translation>
+    </message>
+    <message>
+        <source>隐藏帧检查器</source>
+        <translation>隐藏帧检查器</translation>
+    </message>
+    <message>
+        <source>显示帧检查器</source>
+        <translation>显示帧检查器</translation>
+    </message>
+    <message>
+        <source>不使用模板</source>
+        <translation>不使用模板</translation>
+    </message>
+    <message>
+        <source>未启用协议模板，可在右上角选择模板解析</source>
+        <translation>未启用协议模板，可在右上角选择模板解析</translation>
+    </message>
+    <message>
+        <source>输出文档指针为空</source>
+        <translation>输出文档指针为空</translation>
+    </message>
+    <message>
+        <source>第 %1 行 JSON 格式无效：%2</source>
+        <translation>第 %1 行 JSON 格式无效：%2</translation>
+    </message>
+    <message>
+        <source>需要 JSON 对象</source>
+        <translation>需要 JSON 对象</translation>
+    </message>
+    <message>
+        <source>第 %1 行缺少有效的 fsacap v1 文件头</source>
+        <translation>第 %1 行缺少有效的 fsacap v1 文件头</translation>
+    </message>
+    <message>
+        <source>第 %1 行串口配置格式无效</source>
+        <translation>第 %1 行串口配置格式无效</translation>
+    </message>
+    <message>
+        <source>第 %1 行记录载荷格式无效</source>
+        <translation>第 %1 行记录载荷格式无效</translation>
+    </message>
+    <message>
+        <source>第 %1 行 Base64 数据无效</source>
+        <translation>第 %1 行 Base64 数据无效</translation>
+    </message>
+    <message>
+        <source>第 %1 行记录类型无效：%2</source>
+        <translation>第 %1 行记录类型无效：%2</translation>
+    </message>
+    <message>
+        <source>会话录制文件为空</source>
+        <translation>会话录制文件为空</translation>
+    </message>
+    <message>
+        <source>协议错误触发需要先启用协议模板</source>
+        <translation>协议错误触发需要先启用协议模板</translation>
+    </message>
+    <message>
+        <source>触发关键词不能为空</source>
+        <translation>触发关键词不能为空</translation>
+    </message>
+    <message>
+        <source>正则表达式不能为空</source>
+        <translation>正则表达式不能为空</translation>
+    </message>
+    <message>
+        <source>HEX 特征字节不能为空</source>
+        <translation>HEX 特征字节不能为空</translation>
+    </message>
+    <message>
+        <source>字段越限触发需要先启用协议模板</source>
+        <translation>字段越限触发需要先启用协议模板</translation>
+    </message>
+    <message>
+        <source>请指定要监控的协议字段名</source>
+        <translation>请指定要监控的协议字段名</translation>
+    </message>
+    <message>
+        <source>请至少设置下限或上限阈值</source>
+        <translation>请至少设置下限或上限阈值</translation>
+    </message>
+    <message>
+        <source>阈值必须为有效数值</source>
+        <translation>阈值必须为有效数值</translation>
+    </message>
+    <message>
+        <source>下限阈值不能大于上限阈值</source>
+        <translation>下限阈值不能大于上限阈值</translation>
+    </message>
+    <message>
+        <source>静默超时时间至少为 50 ms</source>
+        <translation>静默超时时间至少为 50 ms</translation>
+    </message>
+    <message>
+        <source>协议帧解析错误</source>
+        <translation>协议帧解析错误</translation>
+    </message>
+    <message>
+        <source>协议校验错误</source>
+        <translation>协议校验错误</translation>
+    </message>
+    <message>
+        <source>命中文本：%1</source>
+        <translation>命中文本：%1</translation>
+    </message>
+    <message>
+        <source>命中正则：%1</source>
+        <translation>命中正则：%1</translation>
+    </message>
+    <message>
+        <source>命中 HEX：%1</source>
+        <translation>命中 HEX：%1</translation>
+    </message>
+    <message>
+        <source>%1 = %2 越限</source>
+        <translation>%1 = %2 越限</translation>
+    </message>
+    <message>
+        <source>%1 · 快照：%2</source>
+        <translation>%1 · 快照：%2</translation>
+    </message>
+    <message>
+        <source>Fluent 会话录包 (*.fsacap)</source>
+        <translation>Fluent 会话录包 (*.fsacap)</translation>
+    </message>
+    <message>
+        <source>Fluent 会话录包 (*.fsacap);;所有文件 (*)</source>
+        <translation>Fluent 会话录包 (*.fsacap);;所有文件 (*)</translation>
+    </message>
+    <message>
+        <source>HEX 包含</source>
+        <translation>HEX 包含</translation>
+    </message>
+    <message>
+        <source>HEX 字节，如 AA 55 FF</source>
+        <translation>HEX 字节，如 AA 55 FF</translation>
+    </message>
+    <message>
+        <source>上次命中：%1 · %2 帧</source>
+        <translation>上次命中：%1 · %2 帧</translation>
+    </message>
+    <message>
+        <source>上次命中：%1 · %2 帧 · %3</source>
+        <translation>上次命中：%1 · %2 帧 · %3</translation>
+    </message>
+    <message>
+        <source>上限</source>
+        <translation>上限</translation>
+    </message>
+    <message>
+        <source>下限</source>
+        <translation>下限</translation>
+    </message>
+    <message>
+        <source>从头回放</source>
+        <translation>从头回放</translation>
+    </message>
+    <message>
+        <source>会话录制 (.fsacap)</source>
+        <translation>会话录制 (.fsacap)</translation>
+    </message>
+    <message>
+        <source>会话录制失败</source>
+        <translation>会话录制失败</translation>
+    </message>
+    <message>
+        <source>保存快照</source>
+        <translation>保存快照</translation>
+    </message>
+    <message>
+        <source>停止布防</source>
+        <translation>停止布防</translation>
+    </message>
+    <message>
+        <source>停止录制</source>
+        <translation>停止录制</translation>
+    </message>
+    <message>
+        <source>前</source>
+        <translation>前</translation>
+    </message>
+    <message>
+        <source>前后窗口</source>
+        <translation>前后窗口</translation>
+    </message>
+    <message>
+        <source>加载会话录包</source>
+        <translation>加载会话录包</translation>
+    </message>
+    <message>
+        <source>加载录包回放…</source>
+        <translation>加载录包回放…</translation>
+    </message>
+    <message>
+        <source>加载录包失败</source>
+        <translation>加载录包失败</translation>
+    </message>
+    <message>
+        <source>协议字段越限</source>
+        <translation>协议字段越限</translation>
+    </message>
+    <message>
+        <source>协议校验/解析错误</source>
+        <translation>协议校验/解析错误</translation>
+    </message>
+    <message>
+        <source>单次触发</source>
+        <translation>单次触发</translation>
+    </message>
+    <message>
+        <source>单步</source>
+        <translation>单步</translation>
+    </message>
+    <message>
+        <source>后</source>
+        <translation>后</translation>
+    </message>
+    <message>
+        <source>命中冻结</source>
+        <translation>命中冻结</translation>
+    </message>
+    <message>
+        <source>回放快照</source>
+        <translation>回放快照</translation>
+    </message>
+    <message>
+        <source>字段名</source>
+        <translation>字段名</translation>
+    </message>
+    <message>
+        <source>定位触发帧</source>
+        <translation>定位触发帧</translation>
+    </message>
+    <message>
+        <source>导出会话录包</source>
+        <translation>导出会话录包</translation>
+    </message>
+    <message>
+        <source>导出当前会话</source>
+        <translation>导出当前会话</translation>
+    </message>
+    <message>
+        <source>已停止：%1 · %2 条</source>
+        <translation>已停止：%1 · %2 条</translation>
+    </message>
+    <message>
+        <source>已命中：%1 · 正在采集后窗 (%2 ms)…</source>
+        <translation>已命中：%1 · 正在采集后窗 (%2 ms)…</translation>
+    </message>
+    <message>
+        <source>已布防：%1</source>
+        <translation>已布防：%1</translation>
+    </message>
+    <message>
+        <source>已布防：%1 · 累计命中 %2 次</source>
+        <translation>已布防：%1 · 累计命中 %2 次</translation>
+    </message>
+    <message>
+        <source>布防触发</source>
+        <translation>布防触发</translation>
+    </message>
+    <message>
+        <source>开始会话录制</source>
+        <translation>开始会话录制</translation>
+    </message>
+    <message>
+        <source>开始回放</source>
+        <translation>开始回放</translation>
+    </message>
+    <message>
+        <source>开始录制</source>
+        <translation>开始录制</translation>
+    </message>
+    <message>
+        <source>异常触发快照</source>
+        <translation>异常触发快照</translation>
+    </message>
+    <message>
+        <source>录制中：%1 · %2 条</source>
+        <translation>录制中：%1 · %2 条</translation>
+    </message>
+    <message>
+        <source>快照不可用</source>
+        <translation>快照不可用</translation>
+    </message>
+    <message>
+        <source>接收超时 %1 ms</source>
+        <translation>接收超时 %1 ms</translation>
+    </message>
+    <message>
+        <source>接收超时断流</source>
+        <translation>接收超时断流</translation>
+    </message>
+    <message>
+        <source>文本包含</source>
+        <translation>文本包含</translation>
+    </message>
+    <message>
+        <source>无法布防触发</source>
+        <translation>无法布防触发</translation>
+    </message>
+    <message>
+        <source>暂停回放</source>
+        <translation>暂停回放</translation>
+    </message>
+    <message>
+        <source>未布防</source>
+        <translation>未布防</translation>
+    </message>
+    <message>
+        <source>未录制</source>
+        <translation>未录制</translation>
+    </message>
+    <message>
+        <source>未找到已保存的触发快照文件</source>
+        <translation>未找到已保存的触发快照文件</translation>
+    </message>
+    <message>
+        <source>条件</source>
+        <translation>条件</translation>
+    </message>
+    <message>
+        <source>模式</source>
+        <translation>模式</translation>
+    </message>
+    <message>
+        <source>正则匹配</source>
+        <translation>正则匹配</translation>
+    </message>
+    <message>
+        <source>正则表达式，如 ERR|FAULT</source>
+        <translation>正则表达式，如 ERR|FAULT</translation>
+    </message>
+    <message>
+        <source>瞬时</source>
+        <translation>瞬时</translation>
+    </message>
+    <message>
+        <source>离线重解析</source>
+        <translation>离线重解析</translation>
+    </message>
+    <message>
+        <source>触发</source>
+        <translation>触发</translation>
+    </message>
+    <message>
+        <source>触发异常捕获</source>
+        <translation>触发异常捕获</translation>
+    </message>
+    <message>
+        <source>触发快照保存失败</source>
+        <translation>触发快照保存失败</translation>
+    </message>
+    <message>
+        <source>触发文本关键字</source>
+        <translation>触发文本关键字</translation>
+    </message>
+    <message>
+        <source>输入触发匹配内容</source>
+        <translation>输入触发匹配内容</translation>
+    </message>
+    <message>
+        <source>退出回放</source>
+        <translation>退出回放</translation>
+    </message>
+    <message>
+        <source>阈值</source>
+        <translation>阈值</translation>
+    </message>
+    <message>
+        <source>时间轴</source>
+        <translation>时间轴</translation>
+    </message>
+    <message>
+        <source>时间轴字段</source>
+        <translation>时间轴字段</translation>
+    </message>
+    <message>
+        <source>系统接收时间</source>
+        <translation>系统接收时间</translation>
+    </message>
+    <message>
+        <source>时间轴单位</source>
+        <translation>时间轴单位</translation>
+    </message>
+    <message>
+        <source>采样序号</source>
+        <translation>采样序号</translation>
+    </message>
+    <message>
+        <source>定位原始帧</source>
+        <translation>定位原始帧</translation>
+    </message>
+    <message>
+        <source>波特率必须大于 0</source>
+        <translation>波特率必须大于 0</translation>
+    </message>
+    <message>
+        <source>波特率已切换</source>
+        <translation>波特率已切换</translation>
+    </message>
+    <message>
+        <source>切换波特率失败</source>
+        <translation>切换波特率失败</translation>
+    </message>
+    <message>
+        <source>正在尝试自动重连 %1...</source>
+        <translation>正在尝试自动重连 %1...</translation>
+    </message>
+    <message>
+        <source>正在重连 %1：%2</source>
+        <translation>正在重连 %1：%2</translation>
+    </message>
+    <message>
+        <source>取消重连</source>
+        <translation>取消重连</translation>
+    </message>
+    <message>
+        <source>信号线与脉冲</source>
+        <translation>信号线与脉冲</translation>
+    </message>
+    <message>
+        <source>复位脉冲</source>
+        <translation>复位脉冲</translation>
+    </message>
+    <message>
+        <source>发送 Break</source>
+        <translation>发送 Break</translation>
+    </message>
+    <message>
+        <source>无法发送脉冲</source>
+        <translation>无法发送脉冲</translation>
+    </message>
+    <message>
+        <source>复位脉冲已发送</source>
+        <translation>复位脉冲已发送</translation>
+    </message>
+    <message>
+        <source>已完成 100 ms DTR/RTS 脉冲</source>
+        <translation>已完成 100 ms DTR/RTS 脉冲</translation>
+    </message>
+    <message>
+        <source>复位脉冲失败</source>
+        <translation>复位脉冲失败</translation>
+    </message>
+    <message>
+        <source>无法发送 Break</source>
+        <translation>无法发送 Break</translation>
+    </message>
+    <message>
+        <source>发送 Break 失败</source>
+        <translation>发送 Break 失败</translation>
+    </message>
+    <message>
+        <source>Break 信号已发送</source>
+        <translation>Break 信号已发送</translation>
+    </message>
+    <message>
+        <source>包间延时</source>
+        <translation>包间延时</translation>
+    </message>
+    <message>
+        <source>常用包数量已满</source>
+        <translation>常用包数量已满</translation>
+    </message>
+    <message>
+        <source>最多保存 %1 条常用包，请先删除或导出旧条目</source>
+        <translation>最多保存 %1 条常用包，请先删除或导出旧条目</translation>
+    </message>
 </context>
 <context>
     <name>FluentQt::RealtimePlotWidget</name>

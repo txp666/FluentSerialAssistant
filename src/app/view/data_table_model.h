@@ -45,7 +45,8 @@ class DataTableModel : public QAbstractTableModel
         SortRole = Qt::UserRole + 1,
         SearchRole,
         RecordIndexRole,
-        DirectionKeyRole
+        DirectionKeyRole,
+        RawBytesRole
     };
 
     explicit DataTableModel(QObject *parent = nullptr);

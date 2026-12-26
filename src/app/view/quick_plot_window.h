@@ -12,6 +12,7 @@
 
 class QTextStream;
 class QTimer;
+class PlotMeasurementOverlay;
 
 namespace FluentQt {
 class CaptionLabel;
@@ -19,6 +20,7 @@ class DoubleSpinBox;
 class PushButton;
 class RealtimePlotWidget;
 class TableWidget;
+class ToggleButton;
 } // namespace FluentQt
 
 class QuickPlotWindow : public QWidget
@@ -28,12 +30,24 @@ class QuickPlotWindow : public QWidget
     friend class WorkbenchQuickPlotTest;
 
   public:
+    struct ChannelStatsSnapshot
+    {
+        QString name;
+        int count = 0;
+        double latest = 0.0;
+        double min = 0.0;
+        double max = 0.0;
+        double avg = 0.0;
+        double peakToPeak = 0.0;
+    };
+
     explicit QuickPlotWindow(QWidget *parent = nullptr);
 
     // The parser configuration a window last applied, used to prefill new windows.
     static AppPlot::ParserConfig savedParserConfig();
 
-    void appendRecord(const QDateTime &timestamp, const QString &text, const QByteArray &frame, bool stream = false);
+    void appendRecord(const QDateTime &timestamp, const QString &text, const QByteArray &frame, bool stream = false,
+                      qint64 recordId = -1);
     void clearData();
     void resetStream();
     bool configureParser(const AppPlot::ParserConfig &config);
@@ -42,9 +56,15 @@ class QuickPlotWindow : public QWidget
     bool requiresProtocolPayload() const;
     bool isPlottingActive() const;
     bool isPaused() const;
+    void setPaused(bool paused);
+    bool savePlotImage(const QString &path) const;
+    void addTriggerMarker(const QString &label, qint64 recordId = -1);
+    QVector<ChannelStatsSnapshot> channelStats() const;
+    PlotMeasurementOverlay *measurementOverlay() const;
 
   signals:
     void editTemplateRequested(const QString &name);
+    void locateRecordRequested(qint64 recordId);
 
   protected:
     void showEvent(QShowEvent *event) override;
@@ -56,6 +76,9 @@ class QuickPlotWindow : public QWidget
     {
         QDateTime timestamp;
         qint64 sample = 0;
+        qint64 recordId = -1;
+        bool hasDeviceTimeSec = false;
+        double deviceTimeSec = 0.0;
         QVector<double> values;
     };
 
@@ -66,9 +89,10 @@ class QuickPlotWindow : public QWidget
         QVector<QPointF> samples;
     };
 
-    void appendValues(const QDateTime &timestamp, const AppPlot::PlotSample &values);
+    void appendValues(const QDateTime &timestamp, const AppPlot::PlotSample &values, qint64 recordId = -1,
+                      bool hasDeviceTimestamp = false, double deviceTimestampRaw = 0.0);
     void appendParsedValues(const QDateTime &timestamp, const QString &text, const QByteArray &frame,
-                            const QByteArray &payload = {});
+                            const QByteArray &payload = {}, qint64 recordId = -1);
     // The channel for a value, or -1 when it would exceed AppPlot::MaximumChannels.
     int channelIndexFor(const QString &name, int position);
     void ensureSeriesCount(int count);
@@ -85,16 +109,22 @@ class QuickPlotWindow : public QWidget
     void updatePauseButtonMetrics();
     void updateProtocolName();
     void setPlottingActive(bool active);
-    void setPaused(bool paused);
+    void updatePlotRenderingState();
     void showParserSettings();
     void exportCsv();
+    void exportImage();
     void writeCsv(QTextStream &out) const;
+    double elapsedSecondsForSample(double sampleX) const;
+    qint64 nearestRecordIdForX(double sampleX) const;
 
     FluentQt::RealtimePlotWidget *m_plot = nullptr;
+    PlotMeasurementOverlay *m_measurementOverlay = nullptr;
     FluentQt::PushButton *m_protocolButton = nullptr;
+    FluentQt::ToggleButton *m_cursorButton = nullptr;
     FluentQt::PushButton *m_pauseButton = nullptr;
     FluentQt::PushButton *m_channelToggleButton = nullptr;
     FluentQt::PushButton *m_channelSettingsToggleButton = nullptr;
+    FluentQt::CaptionLabel *m_measurementLabel = nullptr;
     FluentQt::CaptionLabel *m_statusLabel = nullptr;
     FluentQt::TableWidget *m_channelTable = nullptr;
     FluentQt::DoubleSpinBox *m_channelScaleSpin = nullptr;
@@ -118,9 +148,13 @@ class QuickPlotWindow : public QWidget
     int m_plotRefreshRate = 0;
     bool m_paused = false;
     bool m_plottingActive = false;
+    bool m_plotRenderingActive = false;
     bool m_channelsLimited = false;
     bool m_lastStatusChannelsLimited = false;
     bool m_statusDirty = false;
     bool m_hasProtocolTemplate = false;
     bool m_followTemplateFields = false;
+    bool m_hasDeviceTimeOrigin = false;
+    double m_deviceTimeOrigin = 0.0;
+    double m_lastDeviceTimeRaw = 0.0;
 };

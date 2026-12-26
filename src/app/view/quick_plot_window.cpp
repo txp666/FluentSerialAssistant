@@ -1,6 +1,7 @@
 #include "app/view/quick_plot_window.h"
 #include "app/core/app_i18n.h"
 #include "app/view/fluent_tooltip_helper.h"
+#include "app/view/plot_measurement_overlay.h"
 #include "app/view/plot_parser_dialog.h"
 
 #include <FluentQtWidgets/FluentQtWidgets.h>
@@ -94,6 +95,14 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     m_parserConfig = savedParserConfig();
     updateProtocolName();
 
+    m_cursorButton = new ToggleButton(icon(FluentIcon::Pin), AppI18n::text("游标"), this);
+    m_cursorButton->setObjectName(QStringLiteral("quickPlotCursorToggle"));
+    m_cursorButton->setFixedHeight(32);
+    auto *clearCursorsButton = new TransparentToolButton(icon(FluentIcon::ClearSelection), this);
+    clearCursorsButton->setObjectName(QStringLiteral("quickPlotClearCursors"));
+    auto *locateFrameButton = new TransparentToolButton(icon(FluentIcon::SearchMirror), this);
+    locateFrameButton->setObjectName(QStringLiteral("quickPlotLocateFrame"));
+
     m_pauseButton = new PushButton(icon(FluentIcon::Pause), AppI18n::text("暂停"), this);
     m_pauseButton->setFixedHeight(32);
     updatePauseButtonMetrics();
@@ -104,9 +113,13 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     auto *clearButton = new TransparentToolButton(icon(FluentIcon::Broom), this);
     auto *resetButton = new TransparentToolButton(icon(FluentIcon::FitPage), this);
     auto *exportButton = new TransparentToolButton(icon(FluentIcon::SaveAs), this);
+    auto *exportPngButton = new TransparentToolButton(icon(FluentIcon::Photo), this);
+    exportPngButton->setObjectName(QStringLiteral("quickPlotExportPng"));
     for (const auto &action :
-         {qMakePair(clearButton, AppI18n::text("清空")), qMakePair(resetButton, AppI18n::text("复位视图")),
-          qMakePair(exportButton, AppI18n::text("导出 CSV"))}) {
+         {qMakePair(clearCursorsButton, AppI18n::text("清除游标")),
+          qMakePair(locateFrameButton, AppI18n::text("定位原始帧")), qMakePair(clearButton, AppI18n::text("清空")),
+          qMakePair(resetButton, AppI18n::text("复位视图")), qMakePair(exportButton, AppI18n::text("导出 CSV")),
+          qMakePair(exportPngButton, AppI18n::text("导出 PNG"))}) {
         action.first->setFixedSize(32, 32);
         action.first->setIconSize(QSize(16, 16));
         action.first->setAccessibleName(action.second);
@@ -115,6 +128,10 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
 
     toolbar->addWidget(m_protocolButton, 0, Qt::AlignVCenter);
     toolbar->addStretch(1);
+    toolbar->addWidget(m_cursorButton, 0, Qt::AlignVCenter);
+    toolbar->addWidget(clearCursorsButton, 0, Qt::AlignVCenter);
+    toolbar->addWidget(locateFrameButton, 0, Qt::AlignVCenter);
+    toolbar->addSpacing(4);
     toolbar->addWidget(m_channelToggleButton, 0, Qt::AlignVCenter);
     toolbar->addSpacing(4);
     toolbar->addWidget(m_pauseButton, 0, Qt::AlignVCenter);
@@ -122,10 +139,21 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     toolbar->addWidget(clearButton, 0, Qt::AlignVCenter);
     toolbar->addWidget(resetButton, 0, Qt::AlignVCenter);
     toolbar->addWidget(exportButton, 0, Qt::AlignVCenter);
+    toolbar->addWidget(exportPngButton, 0, Qt::AlignVCenter);
     root->addLayout(toolbar);
 
     // Below the chart the status has the full width, so a long field list wraps
     // instead of pushing the buttons out of view.
+    m_measurementLabel = new CaptionLabel(QString(), this);
+    AppUi::setMutedTextColor(m_measurementLabel);
+    m_measurementLabel->setObjectName(QStringLiteral("quickPlotMeasurementLabel"));
+    m_measurementLabel->setWordWrap(true);
+    {
+        QFont measurementFont = AppFontPreferences::inputMonospaceFont();
+        measurementFont.setPixelSize(12);
+        m_measurementLabel->setFont(measurementFont);
+    }
+
     m_statusLabel = new CaptionLabel(QString(), this);
     AppUi::setMutedTextColor(m_statusLabel);
     m_statusLabel->setObjectName(QStringLiteral("quickPlotStatus"));
@@ -147,6 +175,11 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     m_plotRefreshRate = m_plot->refreshRate();
     m_plot->setUpdatesEnabled(false);
     m_plot->setRefreshRate(0);
+
+    m_measurementOverlay = new PlotMeasurementOverlay(m_plot);
+    m_measurementOverlay->setXIsSampleIndex(true);
+    m_measurementOverlay->setTimeSecondsMapper([this](double sampleX) { return elapsedSecondsForSample(sampleX); });
+
     auto *splitter = new QSplitter(Qt::Horizontal, this);
     splitter->setObjectName(QStringLiteral("quickPlotSplitter"));
     splitter->setChildrenCollapsible(false);
@@ -158,14 +191,60 @@ QuickPlotWindow::QuickPlotWindow(QWidget *parent) : QWidget(parent, Qt::Window)
     splitter->setStretchFactor(1, 0);
     splitter->setSizes({780, 300});
     root->addWidget(splitter, 1);
+    root->addWidget(m_measurementLabel);
     root->addWidget(m_statusLabel);
 
     connect(m_protocolButton, &PushButton::clicked, this, &QuickPlotWindow::showParserSettings);
+    connect(m_cursorButton, &ToggleButton::toggled, m_measurementOverlay,
+            &PlotMeasurementOverlay::setCursorModeEnabled);
+    connect(m_measurementOverlay, &PlotMeasurementOverlay::cursorModeChanged, this, [this](bool enabled) {
+        const QSignalBlocker blocker(m_cursorButton);
+        m_cursorButton->setChecked(enabled);
+    });
+    connect(m_measurementOverlay, &PlotMeasurementOverlay::measurementChanged, this,
+            [this]() { m_measurementLabel->setText(m_measurementOverlay->formattedSummaryText()); });
+    connect(clearCursorsButton, &TransparentToolButton::clicked, m_measurementOverlay,
+            &PlotMeasurementOverlay::clearCursors);
+    connect(locateFrameButton, &TransparentToolButton::clicked, this, [this]() {
+        qint64 targetId = -1;
+        if (m_measurementOverlay && m_measurementOverlay->hasCursorA()) {
+            targetId = nearestRecordIdForX(m_measurementOverlay->cursorAX());
+        }
+        if (targetId < 0 && m_measurementOverlay) {
+            const auto markers = m_measurementOverlay->eventMarkers();
+            for (qsizetype index = markers.size() - 1; index >= 0; --index) {
+                if (markers.at(index).recordId >= 0) {
+                    targetId = markers.at(index).recordId;
+                    break;
+                }
+            }
+        }
+        if (targetId < 0) {
+            for (qsizetype index = m_rows.size() - 1; index >= 0; --index) {
+                if (m_rows.at(index).recordId >= 0) {
+                    targetId = m_rows.at(index).recordId;
+                    break;
+                }
+            }
+        }
+        if (targetId >= 0) {
+            emit locateRecordRequested(targetId);
+        }
+    });
+    connect(m_measurementOverlay, &PlotMeasurementOverlay::doubleClickedAtX, this,
+            [this](double dataX, qint64 markerRecordId) {
+                const qint64 targetId = markerRecordId >= 0 ? markerRecordId : nearestRecordIdForX(dataX);
+                if (targetId >= 0) {
+                    emit locateRecordRequested(targetId);
+                }
+            });
     connect(m_pauseButton, &PushButton::clicked, this, [this]() { setPaused(!m_paused); });
     connect(m_channelToggleButton, &PushButton::toggled, this, &QuickPlotWindow::setChannelPanelVisible);
     connect(clearButton, &TransparentToolButton::clicked, this, &QuickPlotWindow::clearData);
     connect(resetButton, &TransparentToolButton::clicked, m_plot, &RealtimePlotWidget::resetView);
     connect(exportButton, &TransparentToolButton::clicked, this, &QuickPlotWindow::exportCsv);
+    connect(exportPngButton, &TransparentToolButton::clicked, this, &QuickPlotWindow::exportImage);
+    m_measurementLabel->setText(m_measurementOverlay->formattedSummaryText());
     connect(m_plot, &RealtimePlotWidget::capacityChanged, this, [this](int capacity) {
         for (ChannelTransform &transform : m_channelTransforms) {
             if (capacity > 0 && transform.samples.size() > capacity) {
@@ -347,6 +426,9 @@ void QuickPlotWindow::updateChannelSelection()
     const QSignalBlocker offsetBlocker(m_channelOffsetSpin);
     m_channelScaleSpin->setValue(transform.scale);
     m_channelOffsetSpin->setValue(transform.offset);
+    if (m_measurementOverlay) {
+        m_measurementOverlay->setActiveSeriesIndex(selected ? channel : -1);
+    }
     updateChannelValues();
 }
 
@@ -403,10 +485,13 @@ void QuickPlotWindow::rebuildPlot(int channel)
     }
     m_plot->setRefreshRate(refreshRate);
     m_plot->setUpdatesEnabled(updatesEnabled);
+    if (m_measurementOverlay) {
+        m_measurementOverlay->refresh();
+    }
 }
 
 void QuickPlotWindow::appendRecord(const QDateTime &timestamp, const QString &text, const QByteArray &frame,
-                                   bool stream)
+                                   bool stream, qint64 recordId)
 {
     if (!isPlottingActive() || m_paused) {
         return;
@@ -414,7 +499,7 @@ void QuickPlotWindow::appendRecord(const QDateTime &timestamp, const QString &te
 
     if (m_parserConfig.protocol == AppPlot::Protocol::JustFloat) {
         for (const QByteArray &rawFrame : AppPlot::takeJustFloatFrames(m_frameBuffer, frame, stream)) {
-            appendParsedValues(timestamp, {}, rawFrame);
+            appendParsedValues(timestamp, {}, rawFrame, {}, recordId);
         }
         return;
     }
@@ -423,11 +508,23 @@ void QuickPlotWindow::appendRecord(const QDateTime &timestamp, const QString &te
         if (!m_hasProtocolTemplate) {
             return;
         }
+        const QString tsField = m_protocolTemplate.timestampField.trimmed();
         for (const auto &decoded : AppProtocol::takeFrames(m_frameBuffer, frame, m_protocolTemplate, stream)) {
             if (m_protocolTemplate.format == AppProtocol::FrameFormat::Text) {
                 const QString address = AppProtocol::extractTextAddress(decoded.bytes, m_protocolTemplate);
                 AppPlot::PlotSample values =
                     AppProtocol::extractTextFieldSamples(m_protocolTemplate, decoded.parsed.payload);
+                bool hasDeviceTs = false;
+                double deviceTsRaw = 0.0;
+                if (!tsField.isEmpty()) {
+                    for (const auto &value : values) {
+                        if (value.name.compare(tsField, Qt::CaseInsensitive) == 0 && std::isfinite(value.value)) {
+                            hasDeviceTs = true;
+                            deviceTsRaw = value.value;
+                            break;
+                        }
+                    }
+                }
                 if (!m_parserConfig.fields.isEmpty()) {
                     AppPlot::PlotSample filtered;
                     for (const auto &value : values) {
@@ -445,9 +542,9 @@ void QuickPlotWindow::appendRecord(const QDateTime &timestamp, const QString &te
                         value.name = address + QStringLiteral(" / ") + value.name;
                     }
                 }
-                appendValues(timestamp, values);
+                appendValues(timestamp, values, recordId, hasDeviceTs, deviceTsRaw);
             } else {
-                appendParsedValues(timestamp, {}, decoded.bytes, decoded.parsed.payload);
+                appendParsedValues(timestamp, {}, decoded.bytes, decoded.parsed.payload, recordId);
             }
         }
         return;
@@ -468,18 +565,18 @@ void QuickPlotWindow::appendRecord(const QDateTime &timestamp, const QString &te
                 line.chop(1);
             }
             if (!line.isEmpty()) {
-                appendParsedValues(timestamp, line, {});
+                appendParsedValues(timestamp, line, {}, {}, recordId);
             }
             newlineIndex = m_textLineBuffer.indexOf(QLatin1Char('\n'));
         }
         return;
     }
 
-    appendParsedValues(timestamp, text, frame);
+    appendParsedValues(timestamp, text, frame, {}, recordId);
 }
 
 void QuickPlotWindow::appendParsedValues(const QDateTime &timestamp, const QString &text, const QByteArray &frame,
-                                         const QByteArray &payload)
+                                         const QByteArray &payload, qint64 recordId)
 {
     // Without fields, binary data plots a channel per byte, up to the limit.
     if (m_parserConfig.protocol == AppPlot::Protocol::Binary && m_parserConfig.binaryFields.isEmpty()) {
@@ -492,13 +589,29 @@ void QuickPlotWindow::appendParsedValues(const QDateTime &timestamp, const QStri
             return;
         address = bytesToHex(frame.mid(m_protocolTemplate.addressOffset, m_protocolTemplate.addressSize));
     }
+    bool hasDeviceTs = false;
+    double deviceTsRaw = 0.0;
+    const QString tsField = m_hasProtocolTemplate ? m_protocolTemplate.timestampField.trimmed() : QString();
+    if (requiresProtocolPayload() && !tsField.isEmpty() && !m_parserConfig.fields.isEmpty()) {
+        const auto allSamples =
+            AppPlot::extractSamples(AppProtocol::payloadParserConfig(m_protocolTemplate), {}, frame, payload);
+        if (!allSamples.isEmpty()) {
+            for (const auto &v : allSamples.first()) {
+                if (v.name.compare(tsField, Qt::CaseInsensitive) == 0 && std::isfinite(v.value)) {
+                    hasDeviceTs = true;
+                    deviceTsRaw = v.value;
+                    break;
+                }
+            }
+        }
+    }
     auto samples = AppPlot::extractSamples(m_parserConfig, text, frame, payload);
     for (auto &values : samples) {
         if (!address.isEmpty()) {
             for (auto &value : values)
                 value.name = address + QStringLiteral(" / ") + value.name;
         }
-        appendValues(timestamp, values);
+        appendValues(timestamp, values, recordId, hasDeviceTs, deviceTsRaw);
     }
 }
 
@@ -509,22 +622,33 @@ bool QuickPlotWindow::isPaused() const { return m_paused; }
 void QuickPlotWindow::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    setPlottingActive(isVisible() && !isMinimized());
+    setPlottingActive(isVisible());
+    updatePlotRenderingState();
 }
 
 void QuickPlotWindow::hideEvent(QHideEvent *event)
 {
-    setPlottingActive(false);
     QWidget::hideEvent(event);
+    if (!isVisible()) {
+        setPlottingActive(false);
+    } else {
+        updatePlotRenderingState();
+    }
 }
 
 void QuickPlotWindow::changeEvent(QEvent *event)
 {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
-        setPlottingActive(isVisible() && !isMinimized());
+        updatePlotRenderingState();
     } else if (event->type() == QEvent::LanguageChange || event->type() == QEvent::FontChange) {
         updatePauseButtonMetrics();
+        if (m_measurementLabel && m_measurementOverlay) {
+            QFont measurementFont = AppFontPreferences::inputMonospaceFont();
+            measurementFont.setPixelSize(12);
+            m_measurementLabel->setFont(measurementFont);
+            m_measurementLabel->setText(m_measurementOverlay->formattedSummaryText());
+        }
     }
 }
 
@@ -546,6 +670,7 @@ void QuickPlotWindow::updatePauseButtonMetrics()
 void QuickPlotWindow::setPlottingActive(bool active)
 {
     if (m_plottingActive == active) {
+        updatePlotRenderingState();
         return;
     }
     m_plottingActive = active;
@@ -561,24 +686,83 @@ void QuickPlotWindow::setPlottingActive(bool active)
             m_statusDirty = false;
             updateStatus();
         }
-        m_plot->setUpdatesEnabled(false);
-        m_plotRefreshRate = m_plot->refreshRate();
-        // Setting a zero refresh rate cancels the widget's pending single-shot refresh.
-        m_plot->setRefreshRate(0);
-        return;
     }
-
-    m_plot->setRefreshRate(m_plotRefreshRate);
-    m_plot->setUpdatesEnabled(true);
+    updatePlotRenderingState();
 }
 
-void QuickPlotWindow::appendValues(const QDateTime &timestamp, const AppPlot::PlotSample &values)
+void QuickPlotWindow::updatePlotRenderingState()
+{
+    const bool renderUi = m_plottingActive && !isMinimized() && !m_paused;
+    if (!renderUi) {
+        m_plotRenderingActive = false;
+        if (m_channelValueTimer) {
+            m_channelValueTimer->stop();
+        }
+        if (m_statusTimer) {
+            m_statusTimer->stop();
+        }
+        if (m_plot) {
+            if (m_plot->refreshRate() > 0) {
+                m_plotRefreshRate = m_plot->refreshRate();
+            }
+            m_plot->setUpdatesEnabled(false);
+            // Setting a zero refresh rate cancels the widget's pending single-shot refresh.
+            m_plot->setRefreshRate(0);
+        }
+        return;
+    }
+    if (m_plotRenderingActive) {
+        return;
+    }
+    m_plotRenderingActive = true;
+    if (m_plot) {
+        m_plot->setRefreshRate(m_plotRefreshRate);
+        m_plot->setUpdatesEnabled(true);
+        m_plot->update();
+    }
+    updateChannelValues();
+    m_statusDirty = false;
+    updateStatus();
+    if (m_measurementOverlay) {
+        m_measurementOverlay->refresh();
+    }
+}
+
+void QuickPlotWindow::appendValues(const QDateTime &timestamp, const AppPlot::PlotSample &values, qint64 recordId,
+                                   bool hasDeviceTimestamp, double deviceTimestampRaw)
 {
     const qint64 sample = m_nextSample++;
     const double sampleX = static_cast<double>(sample);
     PlotRow row;
     row.timestamp = timestamp;
     row.sample = sample;
+    row.recordId = recordId;
+
+    const QString tsField = m_hasProtocolTemplate ? m_protocolTemplate.timestampField.trimmed() : QString();
+    const QString tsSuffix = tsField.isEmpty() ? QString() : QStringLiteral(" / ") + tsField;
+    if (!hasDeviceTimestamp && !tsField.isEmpty()) {
+        for (const AppPlot::PlotValue &plotValue : values) {
+            if (std::isfinite(plotValue.value) && (plotValue.name.compare(tsField, Qt::CaseInsensitive) == 0 ||
+                                                   plotValue.name.endsWith(tsSuffix, Qt::CaseInsensitive))) {
+                hasDeviceTimestamp = true;
+                deviceTimestampRaw = plotValue.value;
+                break;
+            }
+        }
+    }
+    if (hasDeviceTimestamp && std::isfinite(deviceTimestampRaw)) {
+        const double unitSec =
+            (std::isfinite(m_protocolTemplate.timestampUnitSeconds) && m_protocolTemplate.timestampUnitSeconds > 0.0)
+                ? m_protocolTemplate.timestampUnitSeconds
+                : 0.001;
+        if (!m_hasDeviceTimeOrigin || deviceTimestampRaw < m_lastDeviceTimeRaw) {
+            m_hasDeviceTimeOrigin = true;
+            m_deviceTimeOrigin = deviceTimestampRaw;
+        }
+        m_lastDeviceTimeRaw = deviceTimestampRaw;
+        row.hasDeviceTimeSec = true;
+        row.deviceTimeSec = (deviceTimestampRaw - m_deviceTimeOrigin) * unitSec;
+    }
 
     for (int index = 0; index < values.size(); ++index) {
         const AppPlot::PlotValue &plotValue = values.at(index);
@@ -612,6 +796,10 @@ void QuickPlotWindow::appendValues(const QDateTime &timestamp, const AppPlot::Pl
     while (capacity > 0 && m_rows.size() > capacity) {
         m_rows.removeFirst();
     }
+    if (isMinimized()) {
+        m_statusDirty = true;
+        return;
+    }
     if (m_channelToggleButton->isChecked() && !m_channelValueTimer->isActive()) {
         m_channelValueTimer->start();
     }
@@ -634,10 +822,18 @@ void QuickPlotWindow::clearData()
     m_channelCount = 0;
     m_channelsLimited = false;
     m_nextSample = 0;
+    m_hasDeviceTimeOrigin = false;
+    m_deviceTimeOrigin = 0.0;
+    m_lastDeviceTimeRaw = 0.0;
     if (m_plot) {
         m_plot->clearSeries();
         m_plot->addSeries(QStringLiteral("CH1"));
         m_plot->resetView();
+    }
+    if (m_measurementOverlay) {
+        m_measurementOverlay->clearCursors();
+        m_measurementOverlay->clearEventMarkers();
+        m_measurementOverlay->refresh();
     }
     updateChannelSelection();
     scheduleStatusUpdate(true);
@@ -880,12 +1076,15 @@ void QuickPlotWindow::setPaused(bool paused)
     m_frameBuffer.clear();
     m_textLineBuffer.clear();
     m_channelValueTimer->stop();
-    updateChannelValues();
     if (m_pauseButton) {
         m_pauseButton->setIcon(FluentQt::icon(paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
         m_pauseButton->setText(paused ? AppI18n::text("继续") : AppI18n::text("暂停"));
     }
-    scheduleStatusUpdate(true);
+    updatePlotRenderingState();
+    if (!isMinimized()) {
+        updateChannelValues();
+        scheduleStatusUpdate(true);
+    }
 }
 
 void QuickPlotWindow::showParserSettings()
@@ -946,6 +1145,176 @@ void QuickPlotWindow::exportCsv()
     settings.setValue(QStringLiteral("plot/exportFolder"), QFileInfo(path).absolutePath());
     FluentQt::InfoBar::success(AppI18n::text("导出完成"), path, Qt::Horizontal, true, 2200,
                                FluentQt::InfoBarPosition::TopRight, this);
+}
+
+bool QuickPlotWindow::savePlotImage(const QString &path) const
+{
+    if (!m_plot || path.isEmpty()) {
+        return false;
+    }
+    return m_plot->grab().save(path, "PNG");
+}
+
+void QuickPlotWindow::addTriggerMarker(const QString &label, qint64 recordId)
+{
+    if (!m_measurementOverlay) {
+        return;
+    }
+    const double markerX = m_rows.isEmpty() ? 0.0 : static_cast<double>(m_rows.last().sample);
+    const qint64 resolvedId = recordId >= 0 ? recordId : (m_rows.isEmpty() ? -1 : m_rows.last().recordId);
+    m_measurementOverlay->addEventMarker(markerX, label, QColor(), resolvedId);
+}
+
+void QuickPlotWindow::exportImage()
+{
+    if (m_rows.isEmpty()) {
+        FluentQt::InfoBar::warning(AppI18n::text("暂无曲线数据"), AppI18n::text("当前还没有可导出的波形图像"),
+                                   Qt::Horizontal, true, 2200, FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    AppSettings settings;
+    const QString initialFolder = settings.value(QStringLiteral("plot/exportFolder"), QDir::homePath()).toString();
+    const QString initialName =
+        QDir(initialFolder)
+            .filePath(QStringLiteral("quick_plot_%1.png")
+                          .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+    QString path = QFileDialog::getSaveFileName(this, AppI18n::text("导出波形图像"), initialName,
+                                                AppI18n::text("PNG 图像 (*.png)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    if (!path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".png");
+    }
+
+    if (!savePlotImage(path)) {
+        FluentQt::InfoBar::error(AppI18n::text("导出失败"), AppI18n::text("保存图像失败"), Qt::Horizontal, true, 3500,
+                                 FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    settings.setValue(QStringLiteral("plot/exportFolder"), QFileInfo(path).absolutePath());
+    FluentQt::InfoBar::success(AppI18n::text("导出完成"), path, Qt::Horizontal, true, 2200,
+                               FluentQt::InfoBarPosition::TopRight, this);
+}
+
+QVector<QuickPlotWindow::ChannelStatsSnapshot> QuickPlotWindow::channelStats() const
+{
+    QVector<ChannelStatsSnapshot> result;
+    if (!m_plot) {
+        return result;
+    }
+    result.reserve(m_channelCount);
+    for (int index = 0; index < m_channelCount; ++index) {
+        ChannelStatsSnapshot snapshot;
+        snapshot.name = index < m_channelNames.size() ? m_channelNames.at(index) : m_plot->seriesName(index);
+        const QVector<QPointF> pts = m_plot->points(index);
+        int count = 0;
+        double minY = std::numeric_limits<double>::max();
+        double maxY = std::numeric_limits<double>::lowest();
+        double sumY = 0.0;
+        double latestY = 0.0;
+        for (const QPointF &pt : pts) {
+            if (!std::isfinite(pt.y())) {
+                continue;
+            }
+            minY = qMin(minY, pt.y());
+            maxY = qMax(maxY, pt.y());
+            sumY += pt.y();
+            latestY = pt.y();
+            ++count;
+        }
+        if (count > 0) {
+            snapshot.count = count;
+            snapshot.latest = latestY;
+            snapshot.min = minY;
+            snapshot.max = maxY;
+            snapshot.avg = sumY / static_cast<double>(count);
+            snapshot.peakToPeak = maxY - minY;
+        }
+        result.append(snapshot);
+    }
+    return result;
+}
+
+PlotMeasurementOverlay *QuickPlotWindow::measurementOverlay() const { return m_measurementOverlay; }
+
+double QuickPlotWindow::elapsedSecondsForSample(double sampleX) const
+{
+    if (m_rows.size() < 2) {
+        return m_rows.size() == 1 && m_rows.first().hasDeviceTimeSec ? m_rows.first().deviceTimeSec : 0.0;
+    }
+    const QDateTime &firstTime = m_rows.first().timestamp;
+    if (!m_rows.first().hasDeviceTimeSec && !firstTime.isValid()) {
+        return 0.0;
+    }
+    const auto rowTimeSeconds = [&firstTime](const PlotRow &row) -> double {
+        if (row.hasDeviceTimeSec) {
+            return row.deviceTimeSec;
+        }
+        return firstTime.isValid() && row.timestamp.isValid() ? firstTime.msecsTo(row.timestamp) / 1000.0 : 0.0;
+    };
+
+    const auto it = std::lower_bound(m_rows.cbegin(), m_rows.cend(), sampleX, [](const PlotRow &row, double target) {
+        return static_cast<double>(row.sample) < target;
+    });
+    if (it == m_rows.cbegin()) {
+        const double firstSample = static_cast<double>(m_rows.at(0).sample);
+        const double t0 = rowTimeSeconds(m_rows.at(0));
+        if (qFuzzyCompare(sampleX + 1.0, firstSample + 1.0)) {
+            return t0;
+        }
+        const double ds = static_cast<double>(m_rows.at(1).sample - m_rows.at(0).sample);
+        const double dt = rowTimeSeconds(m_rows.at(1)) - t0;
+        return ds > 0.0 ? t0 + ((sampleX - firstSample) / ds) * dt : t0;
+    }
+    if (it == m_rows.cend()) {
+        const PlotRow &prev = m_rows.at(m_rows.size() - 2);
+        const PlotRow &last = m_rows.last();
+        const double tLast = rowTimeSeconds(last);
+        const double ds = static_cast<double>(last.sample - prev.sample);
+        const double dt = tLast - rowTimeSeconds(prev);
+        return ds > 0.0 ? tLast + ((sampleX - static_cast<double>(last.sample)) / ds) * dt : tLast;
+    }
+
+    const PlotRow &prev = *(it - 1);
+    const PlotRow &curr = *it;
+    const double tPrev = rowTimeSeconds(prev);
+    const double tCurr = rowTimeSeconds(curr);
+    const double ds = static_cast<double>(curr.sample - prev.sample);
+    const double frac = ds > 0.0 ? (sampleX - static_cast<double>(prev.sample)) / ds : 0.0;
+    return tPrev + frac * (tCurr - tPrev);
+}
+
+qint64 QuickPlotWindow::nearestRecordIdForX(double sampleX) const
+{
+    if (m_rows.isEmpty() || !std::isfinite(sampleX)) {
+        return -1;
+    }
+    const auto it = std::lower_bound(m_rows.cbegin(), m_rows.cend(), sampleX, [](const PlotRow &row, double target) {
+        return static_cast<double>(row.sample) < target;
+    });
+    qint64 bestId = -1;
+    double bestDist = std::numeric_limits<double>::max();
+    for (auto right = it; right != m_rows.cend(); ++right) {
+        if (right->recordId >= 0) {
+            bestDist = std::abs(static_cast<double>(right->sample) - sampleX);
+            bestId = right->recordId;
+            break;
+        }
+    }
+    for (auto left = it; left != m_rows.cbegin();) {
+        --left;
+        if (left->recordId >= 0) {
+            const double dist = std::abs(static_cast<double>(left->sample) - sampleX);
+            if (dist < bestDist) {
+                bestId = left->recordId;
+            }
+            break;
+        }
+    }
+    return bestId;
 }
 
 void QuickPlotWindow::writeCsv(QTextStream &out) const

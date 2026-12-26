@@ -33,6 +33,8 @@ QWidget *WorkbenchPage::createWorkbench()
     sideLayout->addWidget(createScriptSection());
     sideLayout->addWidget(createAutoReplySection());
     sideLayout->addWidget(createFileSendSection());
+    sideLayout->addWidget(createTriggerSection());
+    sideLayout->addWidget(createSessionCaptureSection());
     sideLayout->addStretch(1);
     m_sideScroll->setWidget(m_sidePanel);
     m_sideScroll->setWidgetResizable(true);

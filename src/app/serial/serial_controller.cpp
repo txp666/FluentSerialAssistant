@@ -2,6 +2,7 @@
 #include "app/core/app_i18n.h"
 #include "app/serial/virtual_serial_pair.h"
 
+#include <QtCore/QTimer>
 #include <QtSerialPort/QSerialPortInfo>
 
 QString SerialPortDescriptor::displayName() const
@@ -233,6 +234,72 @@ bool SerialController::flushPendingWrites(QString *error)
 qint64 SerialController::bytesToWrite() const
 {
     return m_virtualOpen ? 0 : m_port.bytesToWrite() + m_pendingTxBytes.size();
+}
+
+bool SerialController::setBaudRate(qint32 baudRate, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (baudRate <= 0) {
+        if (error) {
+            *error = AppI18n::text("波特率必须大于 0");
+        }
+        return false;
+    }
+    if (!isOpen()) {
+        if (error) {
+            *error = AppI18n::text("串口未连接");
+        }
+        return false;
+    }
+    if (m_virtualOpen) {
+        return true;
+    }
+    const bool ok = m_port.setBaudRate(baudRate);
+    if (!ok) {
+        const QString message = m_port.errorString();
+        if (error) {
+            *error = message;
+        }
+        emit errorOccurred(message);
+    }
+    return ok;
+}
+
+QSerialPort::PinoutSignals SerialController::pinoutSignals() const
+{
+    return (!m_virtualOpen && m_port.isOpen()) ? m_port.pinoutSignals() : QSerialPort::NoSignal;
+}
+
+bool SerialController::sendBreakPulse(int durationMs, QString *error)
+{
+    if (error) {
+        error->clear();
+    }
+    if (!isOpen()) {
+        if (error) {
+            *error = AppI18n::text("串口未连接");
+        }
+        return false;
+    }
+    if (m_virtualOpen) {
+        return true;
+    }
+    if (!m_port.setBreakEnabled(true)) {
+        const QString message = m_port.errorString();
+        if (error) {
+            *error = message;
+        }
+        emit errorOccurred(message);
+        return false;
+    }
+    QTimer::singleShot(qBound(10, durationMs, 2000), this, [this]() {
+        if (m_port.isOpen()) {
+            m_port.setBreakEnabled(false);
+        }
+    });
+    return true;
 }
 
 bool SerialController::setRequestToSend(bool enabled)

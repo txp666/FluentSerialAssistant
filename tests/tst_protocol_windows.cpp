@@ -831,6 +831,90 @@ class ProtocolWindowsTest : public QObject
         QVERIFY(restoredSegment);
         QCOMPARE(restoredSegment->currentItem(), QStringLiteral("text"));
     }
+
+    void timestampFieldJsonRoundTripAndTemplateWindowPersistence()
+    {
+        // 1. JSON round-trip and operator== with qFuzzyCompare for timestampField & timestampUnitSeconds.
+        AppProtocol::ProtocolTemplate tpl = AppProtocol::defaultTemplate();
+        tpl.name = QStringLiteral("Timestamped Binary");
+        tpl.payloadFields = {
+            {QStringLiteral("ts"), 0, AppPlot::BinaryType::UInt32, AppPlot::ByteOrder::LittleEndian, 1.0, 0.0},
+            {QStringLiteral("angle"), 4, AppPlot::BinaryType::Int16, AppPlot::ByteOrder::LittleEndian, 0.01, 0.0}};
+        tpl.timestampField = QStringLiteral("ts");
+        tpl.timestampUnitSeconds = 0.000001;
+
+        const QJsonObject json = AppProtocol::toJson(tpl);
+        QCOMPARE(json.value(QStringLiteral("timestampField")).toString(), QStringLiteral("ts"));
+        QVERIFY(qFuzzyCompare(json.value(QStringLiteral("timestampUnitSeconds")).toDouble(), 0.000001));
+        const AppProtocol::ProtocolTemplate restored = AppProtocol::fromJson(json);
+        QVERIFY(restored == tpl);
+
+        AppProtocol::ProtocolTemplate differentUnit = restored;
+        differentUnit.timestampUnitSeconds = 0.001;
+        QVERIFY(!(differentUnit == tpl));
+
+        AppProtocol::ProtocolTemplate emptyTs = AppProtocol::defaultTemplate();
+        const QJsonObject emptyJson = AppProtocol::toJson(emptyTs);
+        QVERIFY(!emptyJson.contains(QStringLiteral("timestampField")));
+        QJsonObject legacyJson = emptyJson;
+        legacyJson.remove(QStringLiteral("timestampUnitSeconds"));
+        QVERIFY(AppProtocol::fromJson(legacyJson) == emptyTs);
+
+        // 2. ProtocolTemplateWindow timestamp combo options, enablement, applyTo, and persistence via WorkbenchPage.
+        WorkbenchPage page(nullptr, false, false);
+        page.m_protocolTemplates = {tpl};
+        page.updateProtocolTemplateCombo(0);
+        page.showProtocolTemplateWindow();
+        auto *window = page.m_protocolTemplateWindow;
+        QVERIFY(window);
+
+        auto *fieldCombo = window->findChild<FluentQt::ComboBox *>(QStringLiteral("protocolTimestampFieldCombo"));
+        auto *unitCombo = window->findChild<FluentQt::ComboBox *>(QStringLiteral("protocolTimestampUnitCombo"));
+        auto *saveButton = window->findChild<FluentQt::PushButton *>(QStringLiteral("protocolTemplateSaveButton"));
+        QVERIFY(fieldCombo && unitCombo && saveButton);
+
+        QCOMPARE(fieldCombo->count(), 3);
+        QCOMPARE(fieldCombo->itemData(0).toString(), QString());
+        QCOMPARE(fieldCombo->currentData().toString(), QStringLiteral("ts"));
+        QVERIFY(unitCombo->isEnabled());
+        QCOMPARE(unitCombo->currentData().toString(), QStringLiteral("us"));
+
+        QSignalSpy changedSpy(window, &ProtocolTemplateWindow::changed);
+        unitCombo->setCurrentIndex(unitCombo->findData(QStringLiteral("sample")));
+        QVERIFY(changedSpy.count() >= 1);
+
+        AppProtocol::ProtocolTemplate applied;
+        window->applyTo(applied);
+        QCOMPARE(applied.timestampField, QStringLiteral("ts"));
+        QVERIFY(qFuzzyCompare(applied.timestampUnitSeconds, 1.0));
+        // Selecting "采样序号" stays on the sample index item across template updates.
+        QCOMPARE(unitCombo->currentData().toString(), QStringLiteral("sample"));
+
+        // Switch to ms, select "angle", save, and verify restoration in a fresh WorkbenchPage.
+        fieldCombo->setCurrentIndex(fieldCombo->findData(QStringLiteral("angle")));
+        unitCombo->setCurrentIndex(unitCombo->findData(QStringLiteral("ms")));
+        QVERIFY(saveButton->isEnabled());
+        saveButton->click();
+
+        WorkbenchPage persisted(nullptr, false, false);
+        persisted.showProtocolTemplateWindow();
+        const AppProtocol::ProtocolTemplate loaded = persisted.currentProtocolTemplateFromUi();
+        QCOMPARE(loaded.timestampField, QStringLiteral("angle"));
+        QVERIFY(qFuzzyCompare(loaded.timestampUnitSeconds, 0.001));
+        auto *loadedFieldCombo = persisted.m_protocolTemplateWindow->findChild<FluentQt::ComboBox *>(
+            QStringLiteral("protocolTimestampFieldCombo"));
+        auto *loadedUnitCombo = persisted.m_protocolTemplateWindow->findChild<FluentQt::ComboBox *>(
+            QStringLiteral("protocolTimestampUnitCombo"));
+        QVERIFY(loadedFieldCombo && loadedUnitCombo);
+        QCOMPARE(loadedFieldCombo->currentData().toString(), QStringLiteral("angle"));
+        QVERIFY(loadedUnitCombo->isEnabled());
+        QCOMPARE(loadedUnitCombo->currentData().toString(), QStringLiteral("ms"));
+
+        // Clearing timestampField back to system receive time disables the unit combo.
+        loadedFieldCombo->setCurrentIndex(0);
+        QCOMPARE(loadedFieldCombo->currentData().toString(), QString());
+        QVERIFY(!loadedUnitCombo->isEnabled());
+    }
 };
 
 QTEST_MAIN(ProtocolWindowsTest)

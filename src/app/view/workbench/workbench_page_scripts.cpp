@@ -21,6 +21,7 @@ using StopFlag = std::shared_ptr<const std::atomic_bool>;
 struct ScriptSendResult
 {
     bool ok = false;
+    qint64 txRecordId = -1;
     QString error;
 };
 
@@ -213,7 +214,8 @@ void WorkbenchPage::startScript()
     const StopFlag stopped = runner->stopFlag();
 
     const auto sendCallback = [page, generation, stopped](const QString &mode) {
-        return [page, generation, stopped, mode](const QString &payload, const QString &lineEnding, QString *error) {
+        return [page, generation, stopped, mode](const QString &payload, const QString &lineEnding, qint64 *txRecordId,
+                                                 QString *error) {
             ScriptSendResult result;
             const auto send = [page, generation, stopped, mode, payload, lineEnding]() {
                 ScriptSendResult sendResult;
@@ -223,12 +225,16 @@ void WorkbenchPage::startScript()
                 } else if (generation != page->m_connectionGeneration || !page->m_serial.isOpen()) {
                     sendResult.error = AppI18n::text("串口已断开");
                 } else {
-                    sendResult.ok = page->sendScriptPayload(payload, mode, lineEnding, &sendResult.error);
+                    sendResult.ok =
+                        page->sendScriptPayload(payload, mode, lineEnding, &sendResult.error, &sendResult.txRecordId);
                 }
                 return sendResult;
             };
             if (!callOnPage(page, stopped, send, &result)) {
                 result.error = stopped->load() ? AppI18n::text("脚本已停止") : AppI18n::text("脚本窗口已关闭");
+            }
+            if (txRecordId) {
+                *txRecordId = result.txRecordId;
             }
             if (error) {
                 *error = result.error;
@@ -236,13 +242,20 @@ void WorkbenchPage::startScript()
             return result.ok;
         };
     };
-    runner->setSendTextCallback(sendCallback(QStringLiteral("text")));
-    runner->setSendHexCallback(sendCallback(QStringLiteral("hex")));
+    runner->setSendTextWithIdCallback(sendCallback(QStringLiteral("text")));
+    runner->setSendHexWithIdCallback(sendCallback(QStringLiteral("hex")));
     runner->setReceivedTextCallback(pageSnapshot(page, stopped, &WorkbenchPage::scriptReceivedTextSnapshot));
     runner->setReceivedHexCallback(pageSnapshot(page, stopped, &WorkbenchPage::scriptReceivedHexSnapshot));
     runner->setLastRxTextCallback(pageSnapshot(page, stopped, &WorkbenchPage::scriptLastRxTextSnapshot));
     runner->setLastRxHexCallback(pageSnapshot(page, stopped, &WorkbenchPage::scriptLastRxHexSnapshot));
     runner->setRecordsCallback(pageSnapshot(page, stopped, &WorkbenchPage::scriptRecordSnapshot));
+    runner->setRecordsSinceCallback([page, stopped](qint64 afterRecordId) {
+        QVariantList value;
+        callOnPage(
+            page, stopped, [page, afterRecordId]() { return page->scriptRecordsSinceSnapshot(afterRecordId); }, &value);
+        return value;
+    });
+    runner->setNextRecordIdCallback(pageSnapshot(page, stopped, &WorkbenchPage::scriptNextRecordId));
 
     runner->moveToThread(thread);
     m_scriptThread = thread;
@@ -319,10 +332,13 @@ void WorkbenchPage::finishScriptRun(bool ok, const QString &message)
 }
 
 bool WorkbenchPage::sendScriptPayload(const QString &payloadText, const QString &mode, const QString &lineEndingKey,
-                                      QString *error)
+                                      QString *error, qint64 *txRecordId)
 {
     if (error) {
         error->clear();
+    }
+    if (txRecordId) {
+        *txRecordId = -1;
     }
     if (!m_serial.isOpen()) {
         if (error) {
@@ -379,6 +395,9 @@ bool WorkbenchPage::sendScriptPayload(const QString &payloadText, const QString 
     historyItem.lineEnding = normalizedScriptLineEnding(lineEndingKey);
     addSendHistory(historyItem);
     appendRecord(RecordDirection::Tx, payload, true, AppI18n::text("脚本"));
+    if (txRecordId && !m_records.isEmpty()) {
+        *txRecordId = m_firstRecordIndex + m_records.size() - 1;
+    }
     appendScriptLog(AppI18n::text("脚本发送 %1").arg(formatBytes(payload.size())));
     return true;
 }
@@ -431,8 +450,10 @@ QVariantList WorkbenchPage::scriptRecordSnapshot() const
 {
     QVariantList records;
     records.reserve(m_records.size());
-    for (const SessionRecord &record : m_records) {
+    for (int i = 0; i < m_records.size(); ++i) {
+        const SessionRecord &record = m_records.at(i);
         QVariantMap item;
+        item.insert(QStringLiteral("id"), m_firstRecordIndex + i);
         item.insert(QStringLiteral("time"), record.timestamp.toString(Qt::ISODateWithMs));
         item.insert(QStringLiteral("direction"),
                     record.direction == RecordDirection::Tx ? QStringLiteral("tx") : QStringLiteral("rx"));
@@ -444,3 +465,30 @@ QVariantList WorkbenchPage::scriptRecordSnapshot() const
     }
     return records;
 }
+
+QVariantList WorkbenchPage::scriptRecordsSinceSnapshot(qint64 afterRecordId) const
+{
+    QVariantList records;
+    const qint64 startId = afterRecordId < 0 ? m_firstRecordIndex : qMax(m_firstRecordIndex, afterRecordId + 1);
+    const int startIndex = static_cast<int>(startId - m_firstRecordIndex);
+    if (startIndex >= m_records.size()) {
+        return records;
+    }
+    records.reserve(m_records.size() - startIndex);
+    for (int i = startIndex; i < m_records.size(); ++i) {
+        const SessionRecord &record = m_records.at(i);
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), m_firstRecordIndex + i);
+        item.insert(QStringLiteral("time"), record.timestamp.toString(Qt::ISODateWithMs));
+        item.insert(QStringLiteral("direction"),
+                    record.direction == RecordDirection::Tx ? QStringLiteral("tx") : QStringLiteral("rx"));
+        item.insert(QStringLiteral("source"), record.sourceLabel);
+        item.insert(QStringLiteral("length"), record.bytes.size());
+        item.insert(QStringLiteral("hex"), bytesToHex(record.bytes));
+        item.insert(QStringLiteral("text"), record.displayText);
+        records.append(item);
+    }
+    return records;
+}
+
+qint64 WorkbenchPage::scriptNextRecordId() const { return m_firstRecordIndex + m_records.size(); }

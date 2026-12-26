@@ -3519,6 +3519,666 @@ Installation log: %2</translation>
         <source>文件发送进行中，请等待完成或先取消文件发送</source>
         <translation>File transfer is in progress; wait for completion or cancel it first</translation>
     </message>
+    <message>
+        <source>帧长度不足</source>
+        <translation>Frame too short</translation>
+    </message>
+    <message>
+        <source>不匹配（预期 %1）</source>
+        <translation>Mismatch (expected %1)</translation>
+    </message>
+    <message>
+        <source>超出帧范围</source>
+        <translation>Out of frame range</translation>
+    </message>
+    <message>
+        <source>帧长度不足（%1/%2 B）</source>
+        <translation>Frame too short (%1/%2 B)</translation>
+    </message>
+    <message>
+        <source>超出载荷范围</source>
+        <translation>Out of payload range</translation>
+    </message>
+    <message>
+        <source>新增字节</source>
+        <translation>Added byte</translation>
+    </message>
+    <message>
+        <source>删除字节</source>
+        <translation>Removed byte</translation>
+    </message>
+    <message>
+        <source>帧检查器</source>
+        <translation>Frame Inspector</translation>
+    </message>
+    <message>
+        <source>选择一条数据帧以查看字节结构与差异</source>
+        <translation>Select a frame to inspect byte layout and diffs</translation>
+    </message>
+    <message>
+        <source>跟随当前模板</source>
+        <translation>Follow Active Template</translation>
+    </message>
+    <message>
+        <source>对比上一帧</source>
+        <translation>Diff Previous Frame</translation>
+    </message>
+    <message>
+        <source>对比基准帧</source>
+        <translation>Diff Pinned Baseline</translation>
+    </message>
+    <message>
+        <source>设为基准</source>
+        <translation>Pin Baseline</translation>
+    </message>
+    <message>
+        <source>清除基准</source>
+        <translation>Clear Baseline</translation>
+    </message>
+    <message>
+        <source>协议字段</source>
+        <translation>Protocol Fields</translation>
+    </message>
+    <message>
+        <source>字节/位差异</source>
+        <translation>Byte/Bit Diff</translation>
+    </message>
+    <message>
+        <source>分段/字段</source>
+        <translation>Segment / Field</translation>
+    </message>
+    <message>
+        <source>原始值</source>
+        <translation>Raw</translation>
+    </message>
+    <message>
+        <source>基准 → 当前</source>
+        <translation>Baseline → Current</translation>
+    </message>
+    <message>
+        <source>位变化</source>
+        <translation>Bit Changes</translation>
+    </message>
+    <message>
+        <source>未启用</source>
+        <translation>Disabled</translation>
+    </message>
+    <message>
+        <source>#%1 · %2 · %3 B · 整帧校验 %4 · 协议校验 %5</source>
+        <translation>#%1 · %2 · %3 B · Frame Checksum %4 · Protocol Checksum %5</translation>
+    </message>
+    <message>
+        <source>对比 #%1：无差异</source>
+        <translation>Diff #%1: No differences</translation>
+    </message>
+    <message>
+        <source>对比 #%1：%2 B / %3 bit 变化 (Δlen %4)</source>
+        <translation>Diff #%1: %2 B / %3 bits changed (Δlen %4)</translation>
+    </message>
+    <message>
+        <source>未设置基准帧</source>
+        <translation>No baseline frame pinned</translation>
+    </message>
+    <message>
+        <source>无上一帧可对比</source>
+        <translation>No previous frame to compare</translation>
+    </message>
+    <message>
+        <source>无字节数据</source>
+        <translation>No byte data</translation>
+    </message>
+    <message>
+        <source>… 已截断显示前 %1 / %2 B</source>
+        <translation>… Truncated to first %1 / %2 B</translation>
+    </message>
+    <message>
+        <source>设为对比基准帧</source>
+        <translation>Pin as Diff Baseline</translation>
+    </message>
+    <message>
+        <source>%1 %2 点: Min %3 / Max %4 / Avg %5 / Pk-Pk %6</source>
+        <translation>%1 (%2 pts): Min %3 / Max %4 / Avg %5 / Pk-Pk %6</translation>
+    </message>
+    <message>
+        <source>PNG 图像 (*.png)</source>
+        <translation>PNG Images (*.png)</translation>
+    </message>
+    <message>
+        <source>保存图像失败</source>
+        <translation>Failed to save image</translation>
+    </message>
+    <message>
+        <source>区间</source>
+        <translation>Span</translation>
+    </message>
+    <message>
+        <source>导出 PNG</source>
+        <translation>Export PNG</translation>
+    </message>
+    <message>
+        <source>导出协议数据 CSV</source>
+        <translation>Export Protocol Data CSV</translation>
+    </message>
+    <message>
+        <source>导出波形图像</source>
+        <translation>Export Waveform Image</translation>
+    </message>
+    <message>
+        <source>当前还没有可导出的协议数据</source>
+        <translation>No protocol data available to export</translation>
+    </message>
+    <message>
+        <source>当前还没有可导出的波形图像</source>
+        <translation>No waveform image available to export</translation>
+    </message>
+    <message>
+        <source>暂无波形数据</source>
+        <translation>No waveform data</translation>
+    </message>
+    <message>
+        <source>暂无解析数据</source>
+        <translation>No decoded data</translation>
+    </message>
+    <message>
+        <source>清除游标</source>
+        <translation>Clear Cursors</translation>
+    </message>
+    <message>
+        <source>游标</source>
+        <translation>Cursors</translation>
+    </message>
+    <message>
+        <source>游标测量：开启游标模式或 Shift+左键设 A / Alt+左键设 B</source>
+        <translation>Cursor Measurement: Enable cursor mode or Shift+Click for A / Alt+Click for B</translation>
+    </message>
+    <message>
+        <source>视窗</source>
+        <translation>Viewport</translation>
+    </message>
+    <message>
+        <source>脚本等待接口不可用</source>
+        <translation>Script wait interface is unavailable</translation>
+    </message>
+    <message>
+        <source>等待匹配模式无效</source>
+        <translation>Invalid wait match mode</translation>
+    </message>
+    <message>
+        <source>等待匹配内容不能为空</source>
+        <translation>Wait match pattern cannot be empty</translation>
+    </message>
+    <message>
+        <source>HEX 匹配内容无效</source>
+        <translation>Invalid HEX match pattern</translation>
+    </message>
+    <message>
+        <source>隐藏帧检查器</source>
+        <translation>Hide Frame Inspector</translation>
+    </message>
+    <message>
+        <source>显示帧检查器</source>
+        <translation>Show Frame Inspector</translation>
+    </message>
+    <message>
+        <source>不使用模板</source>
+        <translation>No Template</translation>
+    </message>
+    <message>
+        <source>未启用协议模板，可在右上角选择模板解析</source>
+        <translation>No protocol template active; select a template above to parse fields</translation>
+    </message>
+    <message>
+        <source>输出文档指针为空</source>
+        <translation>Output document pointer is null</translation>
+    </message>
+    <message>
+        <source>第 %1 行 JSON 格式无效：%2</source>
+        <translation>Invalid JSON on line %1: %2</translation>
+    </message>
+    <message>
+        <source>需要 JSON 对象</source>
+        <translation>Expected a JSON object</translation>
+    </message>
+    <message>
+        <source>第 %1 行缺少有效的 fsacap v1 文件头</source>
+        <translation>Missing valid fsacap v1 header on line %1</translation>
+    </message>
+    <message>
+        <source>第 %1 行串口配置格式无效</source>
+        <translation>Invalid serial configuration on line %1</translation>
+    </message>
+    <message>
+        <source>第 %1 行记录载荷格式无效</source>
+        <translation>Invalid record payload on line %1</translation>
+    </message>
+    <message>
+        <source>第 %1 行 Base64 数据无效</source>
+        <translation>Invalid Base64 data on line %1</translation>
+    </message>
+    <message>
+        <source>第 %1 行记录类型无效：%2</source>
+        <translation>Invalid record type on line %1: %2</translation>
+    </message>
+    <message>
+        <source>会话录制文件为空</source>
+        <translation>Session capture file is empty</translation>
+    </message>
+    <message>
+        <source>协议错误触发需要先启用协议模板</source>
+        <translation>Protocol error trigger requires an enabled protocol template</translation>
+    </message>
+    <message>
+        <source>触发关键词不能为空</source>
+        <translation>Trigger keyword cannot be empty</translation>
+    </message>
+    <message>
+        <source>正则表达式不能为空</source>
+        <translation>Regular expression cannot be empty</translation>
+    </message>
+    <message>
+        <source>HEX 特征字节不能为空</source>
+        <translation>HEX trigger pattern cannot be empty</translation>
+    </message>
+    <message>
+        <source>字段越限触发需要先启用协议模板</source>
+        <translation>Field range trigger requires an enabled protocol template</translation>
+    </message>
+    <message>
+        <source>请指定要监控的协议字段名</source>
+        <translation>Specify the protocol field name to monitor</translation>
+    </message>
+    <message>
+        <source>请至少设置下限或上限阈值</source>
+        <translation>Specify at least a minimum or maximum threshold</translation>
+    </message>
+    <message>
+        <source>阈值必须为有效数值</source>
+        <translation>Thresholds must be valid numbers</translation>
+    </message>
+    <message>
+        <source>下限阈值不能大于上限阈值</source>
+        <translation>Minimum threshold cannot exceed maximum threshold</translation>
+    </message>
+    <message>
+        <source>静默超时时间至少为 50 ms</source>
+        <translation>Idle timeout must be at least 50 ms</translation>
+    </message>
+    <message>
+        <source>协议帧解析错误</source>
+        <translation>Protocol frame parse error</translation>
+    </message>
+    <message>
+        <source>协议校验错误</source>
+        <translation>Protocol checksum error</translation>
+    </message>
+    <message>
+        <source>命中文本：%1</source>
+        <translation>Matched text: %1</translation>
+    </message>
+    <message>
+        <source>命中正则：%1</source>
+        <translation>Matched regex: %1</translation>
+    </message>
+    <message>
+        <source>命中 HEX：%1</source>
+        <translation>Matched HEX: %1</translation>
+    </message>
+    <message>
+        <source>%1 = %2 越限</source>
+        <translation>%1 = %2 out of range</translation>
+    </message>
+    <message>
+        <source>%1 · 快照：%2</source>
+        <translation>%1 · Snapshot: %2</translation>
+    </message>
+    <message>
+        <source>Fluent 会话录包 (*.fsacap)</source>
+        <translation>Fluent session capture (*.fsacap)</translation>
+    </message>
+    <message>
+        <source>Fluent 会话录包 (*.fsacap);;所有文件 (*)</source>
+        <translation>Fluent session capture (*.fsacap);;All files (*)</translation>
+    </message>
+    <message>
+        <source>HEX 包含</source>
+        <translation>HEX contains</translation>
+    </message>
+    <message>
+        <source>HEX 字节，如 AA 55 FF</source>
+        <translation>HEX bytes, e.g. AA 55 FF</translation>
+    </message>
+    <message>
+        <source>上次命中：%1 · %2 帧</source>
+        <translation>Last hit: %1 · %2 records</translation>
+    </message>
+    <message>
+        <source>上次命中：%1 · %2 帧 · %3</source>
+        <translation>Last hit: %1 · %2 records · %3</translation>
+    </message>
+    <message>
+        <source>上限</source>
+        <translation>Max</translation>
+    </message>
+    <message>
+        <source>下限</source>
+        <translation>Min</translation>
+    </message>
+    <message>
+        <source>从头回放</source>
+        <translation>Restart replay</translation>
+    </message>
+    <message>
+        <source>会话录制 (.fsacap)</source>
+        <translation>Session Capture (.fsacap)</translation>
+    </message>
+    <message>
+        <source>会话录制失败</source>
+        <translation>Session capture failed</translation>
+    </message>
+    <message>
+        <source>保存快照</source>
+        <translation>Save snapshot</translation>
+    </message>
+    <message>
+        <source>停止布防</source>
+        <translation>Disarm trigger</translation>
+    </message>
+    <message>
+        <source>停止录制</source>
+        <translation>Stop recording</translation>
+    </message>
+    <message>
+        <source>前</source>
+        <translation>Pre</translation>
+    </message>
+    <message>
+        <source>前后窗口</source>
+        <translation>Pre / Post</translation>
+    </message>
+    <message>
+        <source>加载会话录包</source>
+        <translation>Load Session Capture</translation>
+    </message>
+    <message>
+        <source>加载录包回放…</source>
+        <translation>Load Replay…</translation>
+    </message>
+    <message>
+        <source>加载录包失败</source>
+        <translation>Failed to load capture</translation>
+    </message>
+    <message>
+        <source>协议字段越限</source>
+        <translation>Protocol field out of range</translation>
+    </message>
+    <message>
+        <source>协议校验/解析错误</source>
+        <translation>Protocol checksum/parse error</translation>
+    </message>
+    <message>
+        <source>单次触发</source>
+        <translation>Single-shot</translation>
+    </message>
+    <message>
+        <source>单步</source>
+        <translation>Step</translation>
+    </message>
+    <message>
+        <source>后</source>
+        <translation>Post</translation>
+    </message>
+    <message>
+        <source>命中冻结</source>
+        <translation>Freeze on hit</translation>
+    </message>
+    <message>
+        <source>回放快照</source>
+        <translation>Replay Snapshot</translation>
+    </message>
+    <message>
+        <source>字段名</source>
+        <translation>Field name</translation>
+    </message>
+    <message>
+        <source>定位触发帧</source>
+        <translation>Locate Trigger</translation>
+    </message>
+    <message>
+        <source>导出会话录包</source>
+        <translation>Export Session Capture</translation>
+    </message>
+    <message>
+        <source>导出当前会话</source>
+        <translation>Export Session</translation>
+    </message>
+    <message>
+        <source>已停止：%1 · %2 条</source>
+        <translation>Stopped: %1 · %2 records</translation>
+    </message>
+    <message>
+        <source>已命中：%1 · 正在采集后窗 (%2 ms)…</source>
+        <translation>Triggered: %1 · Capturing post-window (%2 ms)…</translation>
+    </message>
+    <message>
+        <source>已布防：%1</source>
+        <translation>Armed: %1</translation>
+    </message>
+    <message>
+        <source>已布防：%1 · 累计命中 %2 次</source>
+        <translation>Armed: %1 · %2 hits</translation>
+    </message>
+    <message>
+        <source>布防触发</source>
+        <translation>Arm Trigger</translation>
+    </message>
+    <message>
+        <source>开始会话录制</source>
+        <translation>Session capture started</translation>
+    </message>
+    <message>
+        <source>开始回放</source>
+        <translation>Play</translation>
+    </message>
+    <message>
+        <source>开始录制</source>
+        <translation>Start Recording</translation>
+    </message>
+    <message>
+        <source>异常触发快照</source>
+        <translation>Anomaly Trigger Snapshot</translation>
+    </message>
+    <message>
+        <source>录制中：%1 · %2 条</source>
+        <translation>Recording: %1 · %2 records</translation>
+    </message>
+    <message>
+        <source>快照不可用</source>
+        <translation>Snapshot unavailable</translation>
+    </message>
+    <message>
+        <source>接收超时 %1 ms</source>
+        <translation>RX idle timeout %1 ms</translation>
+    </message>
+    <message>
+        <source>接收超时断流</source>
+        <translation>RX idle timeout</translation>
+    </message>
+    <message>
+        <source>文本包含</source>
+        <translation>Text contains</translation>
+    </message>
+    <message>
+        <source>无法布防触发</source>
+        <translation>Cannot arm trigger</translation>
+    </message>
+    <message>
+        <source>暂停回放</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>未布防</source>
+        <translation>Disarmed</translation>
+    </message>
+    <message>
+        <source>未录制</source>
+        <translation>Not recording</translation>
+    </message>
+    <message>
+        <source>未找到已保存的触发快照文件</source>
+        <translation>Saved trigger snapshot file was not found</translation>
+    </message>
+    <message>
+        <source>条件</source>
+        <translation>Condition</translation>
+    </message>
+    <message>
+        <source>模式</source>
+        <translation>Pattern</translation>
+    </message>
+    <message>
+        <source>正则匹配</source>
+        <translation>Regex match</translation>
+    </message>
+    <message>
+        <source>正则表达式，如 ERR|FAULT</source>
+        <translation>Regex, e.g. ERR|FAULT</translation>
+    </message>
+    <message>
+        <source>瞬时</source>
+        <translation>Instant</translation>
+    </message>
+    <message>
+        <source>离线重解析</source>
+        <translation>Re-parse</translation>
+    </message>
+    <message>
+        <source>触发</source>
+        <translation>Trigger</translation>
+    </message>
+    <message>
+        <source>触发异常捕获</source>
+        <translation>Anomaly trigger fired</translation>
+    </message>
+    <message>
+        <source>触发快照保存失败</source>
+        <translation>Failed to save trigger snapshot</translation>
+    </message>
+    <message>
+        <source>触发文本关键字</source>
+        <translation>Trigger keyword</translation>
+    </message>
+    <message>
+        <source>输入触发匹配内容</source>
+        <translation>Enter trigger pattern</translation>
+    </message>
+    <message>
+        <source>退出回放</source>
+        <translation>Close replay</translation>
+    </message>
+    <message>
+        <source>阈值</source>
+        <translation>Range</translation>
+    </message>
+    <message>
+        <source>时间轴</source>
+        <translation>Time axis</translation>
+    </message>
+    <message>
+        <source>时间轴字段</source>
+        <translation>Time axis field</translation>
+    </message>
+    <message>
+        <source>系统接收时间</source>
+        <translation>Host receive time</translation>
+    </message>
+    <message>
+        <source>时间轴单位</source>
+        <translation>Time axis unit</translation>
+    </message>
+    <message>
+        <source>采样序号</source>
+        <translation>Sample index</translation>
+    </message>
+    <message>
+        <source>定位原始帧</source>
+        <translation>Locate raw frame</translation>
+    </message>
+    <message>
+        <source>波特率必须大于 0</source>
+        <translation>Baud rate must be greater than 0</translation>
+    </message>
+    <message>
+        <source>波特率已切换</source>
+        <translation>Baud rate changed</translation>
+    </message>
+    <message>
+        <source>切换波特率失败</source>
+        <translation>Failed to change baud rate</translation>
+    </message>
+    <message>
+        <source>正在尝试自动重连 %1...</source>
+        <translation>Reconnecting to %1...</translation>
+    </message>
+    <message>
+        <source>正在重连 %1：%2</source>
+        <translation>Reconnecting to %1: %2</translation>
+    </message>
+    <message>
+        <source>取消重连</source>
+        <translation>Cancel reconnect</translation>
+    </message>
+    <message>
+        <source>信号线与脉冲</source>
+        <translation>Signal lines &amp; pulses</translation>
+    </message>
+    <message>
+        <source>复位脉冲</source>
+        <translation>Reset pulse</translation>
+    </message>
+    <message>
+        <source>发送 Break</source>
+        <translation>Send Break</translation>
+    </message>
+    <message>
+        <source>无法发送脉冲</source>
+        <translation>Cannot send pulse</translation>
+    </message>
+    <message>
+        <source>复位脉冲已发送</source>
+        <translation>Reset pulse sent</translation>
+    </message>
+    <message>
+        <source>已完成 100 ms DTR/RTS 脉冲</source>
+        <translation>Completed 100 ms DTR/RTS pulse</translation>
+    </message>
+    <message>
+        <source>复位脉冲失败</source>
+        <translation>Reset pulse failed</translation>
+    </message>
+    <message>
+        <source>无法发送 Break</source>
+        <translation>Cannot send Break</translation>
+    </message>
+    <message>
+        <source>发送 Break 失败</source>
+        <translation>Failed to send Break</translation>
+    </message>
+    <message>
+        <source>Break 信号已发送</source>
+        <translation>Break signal sent</translation>
+    </message>
+    <message>
+        <source>包间延时</source>
+        <translation>Inter-packet delay</translation>
+    </message>
+    <message>
+        <source>常用包数量已满</source>
+        <translation>Saved packet limit reached</translation>
+    </message>
+    <message>
+        <source>最多保存 %1 条常用包，请先删除或导出旧条目</source>
+        <translation>Up to %1 saved packets are allowed. Delete or export older entries first.</translation>
+    </message>
 </context>
 <context>
     <name>FluentQt::RealtimePlotWidget</name>

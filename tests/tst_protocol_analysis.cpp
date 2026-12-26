@@ -1,6 +1,9 @@
 #include "app/core/app_i18n.h"
 #include "app/core/app_settings.h"
+#include "app/core/font_preferences.h"
 #include "app/core/hex_utils.h"
+#include "app/view/data_table_window.h"
+#include "app/view/plot_measurement_overlay.h"
 #include "app/view/protocol_analysis_window.h"
 #include "app/view/protocol_payload_editor.h"
 #include "app/view/protocol_template_window.h"
@@ -9,8 +12,15 @@
 #include <FluentQtWidgets/FluentQtWidgets.h>
 #include <QtCore/QAbstractItemModel>
 #include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QMimeData>
+#include <QtCore/QTemporaryDir>
+#include <QtCore/QTextStream>
+#include <QtGui/QImage>
+#include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
+#include <QtWidgets/QApplication>
+#include <cmath>
 #include <memory>
 
 class ProtocolAnalysisTest : public QObject
@@ -615,6 +625,368 @@ class ProtocolAnalysisTest : public QObject
         QCOMPARE(plot(window)->seriesCount(), 2);
         QCOMPARE(plot(window)->points(0).first().y(), 150.0);
         QCOMPARE(plot(window)->points(1).first().y(), 180.0);
+    }
+
+    void dualCursorsCsvExportPngExportAndLatestValuesSnapshot()
+    {
+        ProtocolAnalysisWindow window;
+        start(window);
+        window.resize(1280, 720);
+        QApplication::processEvents();
+
+        auto *overlay = window.measurementOverlay();
+        QVERIFY(overlay);
+        QVERIFY(!overlay->xIsSampleIndex());
+        auto *measurementLabel = window.findChild<QLabel *>(QStringLiteral("protocolAnalysisMeasurementLabel"));
+        QVERIFY(measurementLabel);
+        QCOMPARE(measurementLabel->font().family(), AppFontPreferences::inputMonospaceFont().family());
+        QCOMPARE(measurementLabel->font().pixelSize(), 12);
+
+        const QDateTime t0 = QDateTime::fromString(QStringLiteral("2026-12-01T12:00:00.000Z"), Qt::ISODateWithMs);
+        // Motor 01 Angle: 10.0, 30.0, 50.0, 20.0, 40.0 at t = 0.00, 0.25, 0.50, 0.75, 1.00 s.
+        window.appendRecord(t0, motorFrame(1, 1000, 100));
+        window.appendRecord(t0.addMSecs(100), motorFrame(2, -1000, 200));
+        window.appendRecord(t0.addMSecs(250), motorFrame(1, 3000, 110));
+        window.appendRecord(t0.addMSecs(500), motorFrame(1, 5000, 120));
+        window.appendRecord(t0.addMSecs(600), motorFrame(2, -2000, 210));
+        window.appendRecord(t0.addMSecs(750), motorFrame(1, 2000, 130));
+        window.appendRecord(t0.addMSecs(1000), motorFrame(1, 4000, 140));
+
+        QCOMPARE(window.validFrameCount(), qint64(7));
+        const auto latest = window.latestValues();
+        QCOMPARE(latest.size(), 6);
+        QCOMPARE(latest.at(0).templateName, QStringLiteral("Motors"));
+        QCOMPARE(latest.at(0).address, QStringLiteral("01"));
+        QCOMPARE(latest.at(0).fieldName, QStringLiteral("Angle"));
+        QVERIFY(qAbs(latest.at(0).value - 40.0) < 1e-6);
+        QCOMPARE(latest.at(0).timestamp, t0.addMSecs(1000));
+        QCOMPARE(latest.at(3).templateName, QStringLiteral("Motors"));
+        QCOMPARE(latest.at(3).address, QStringLiteral("02"));
+        QCOMPARE(latest.at(3).fieldName, QStringLiteral("Angle"));
+        QVERIFY(qAbs(latest.at(3).value - (-20.0)) < 1e-6);
+        QCOMPARE(latest.at(3).timestamp, t0.addMSecs(600));
+
+        // Before enabling curves, writeCsv() exports the decoded snapshot table.
+        {
+            QString snapshotCsv;
+            QTextStream out(&snapshotCsv);
+            window.writeCsv(out);
+            out.flush();
+            const QStringList lines = snapshotCsv.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            QCOMPARE(lines.first(),
+                     QString(QChar(0xFEFF)) + QStringLiteral("template,address,field,value,time_s,timestamp"));
+            QVERIFY(snapshotCsv.contains(QStringLiteral("Motors,01,Angle,40,1,")));
+            QVERIFY(snapshotCsv.contains(QStringLiteral("Motors,02,Angle,-20,0.6,")));
+        }
+
+        // Now enable curves on both Motor 01 Angle (row 0) and Motor 02 Angle (row 3) and append fresh time-series
+        // data.
+        auto *table = values(window);
+        window.clearData();
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        table->item(3, 0)->setCheckState(Qt::Checked);
+        window.appendRecord(t0, motorFrame(1, 1000, 100));
+        window.appendRecord(t0.addMSecs(100), motorFrame(2, -1000, 200));
+        window.appendRecord(t0.addMSecs(250), motorFrame(1, 3000, 110));
+        window.appendRecord(t0.addMSecs(500), motorFrame(1, 5000, 120));
+        window.appendRecord(t0.addMSecs(600), motorFrame(2, -2000, 210));
+        window.appendRecord(t0.addMSecs(750), motorFrame(1, 2000, 130));
+        window.appendRecord(t0.addMSecs(1000), motorFrame(1, 4000, 140));
+        QTRY_VERIFY(plot(window)->isVisible());
+        QApplication::processEvents();
+
+        // Select Motor 01 Angle and measure interval [0.25s, 0.75s].
+        table->selectRow(0);
+        QCOMPARE(overlay->activeSeriesIndex(), 0);
+        overlay->setCursorA(0.25);
+        overlay->setCursorB(0.75);
+        const auto m1 = overlay->summary();
+        QVERIFY(m1.hasStats);
+        QCOMPARE(m1.seriesName, QStringLiteral("01 · Motors / Angle"));
+        QCOMPARE(m1.sampleCount, 3);
+        QVERIFY(qAbs(m1.deltaX - 0.5) < 1e-6);
+        QVERIFY(qAbs(m1.deltaTimeSec - 0.5) < 1e-6);
+        QVERIFY(qAbs(m1.frequencyHz - 2.0) < 1e-6);
+        QVERIFY(qAbs(m1.cursorAY - 30.0) < 1e-6);
+        QVERIFY(qAbs(m1.cursorBY - 20.0) < 1e-6);
+        QVERIFY(qAbs(m1.deltaY - (-10.0)) < 1e-6);
+        QVERIFY(qAbs(m1.min - 20.0) < 1e-6);
+        QVERIFY(qAbs(m1.max - 50.0) < 1e-6);
+        QVERIFY(qAbs(m1.avg - (100.0 / 3.0)) < 1e-6);
+        QVERIFY(qAbs(m1.peakToPeak - 30.0) < 1e-6);
+        QVERIFY(measurementLabel->text().contains(QStringLiteral("A/B:")));
+        QVERIFY(measurementLabel->text().contains(QStringLiteral("2.00 Hz")));
+
+        // Selecting Motor 02 Angle switches the active measured curve.
+        table->selectRow(3);
+        QCOMPARE(overlay->activeSeriesIndex(), 1);
+        overlay->setCursorA(0.1);
+        overlay->setCursorB(0.6);
+        const auto m2 = overlay->summary();
+        QVERIFY(m2.hasStats);
+        QCOMPARE(m2.seriesName, QStringLiteral("02 · Motors / Angle"));
+        QCOMPARE(m2.sampleCount, 2);
+        QVERIFY(qAbs(m2.deltaTimeSec - 0.5) < 1e-6);
+        QVERIFY(qAbs(m2.deltaY - (-10.0)) < 1e-6);
+        QVERIFY(qAbs(m2.min - (-20.0)) < 1e-6);
+        QVERIFY(qAbs(m2.max - (-10.0)) < 1e-6);
+        QVERIFY(qAbs(m2.peakToPeak - 10.0) < 1e-6);
+
+        // Test toolbar controls and Shift/Alt mouse clicks.
+        auto *cursorToggle = window.findChild<FluentQt::ToggleButton *>(QStringLiteral("protocolAnalysisCursorToggle"));
+        auto *clearCursors = window.findChild<QToolButton *>(QStringLiteral("protocolAnalysisClearCursors"));
+        QVERIFY(cursorToggle && clearCursors);
+        clearCursors->click();
+        QVERIFY(!overlay->hasCursorA() && !overlay->hasCursorB());
+        cursorToggle->click();
+        QVERIFY(overlay->isCursorModeEnabled());
+
+        const QRectF pr = overlay->plotRect();
+        QVERIFY(pr.width() > 50.0 && pr.height() > 50.0);
+        const QPoint clickA(qRound(pr.left() + pr.width() * 0.2), qRound(pr.center().y()));
+        const QPoint clickB(qRound(pr.left() + pr.width() * 0.8), qRound(pr.center().y()));
+        // Plain left clicks place A then B when cursor mode is enabled.
+        QTest::mouseClick(plot(window), Qt::LeftButton, Qt::NoModifier, clickA);
+        QVERIFY(overlay->hasCursorA() && !overlay->hasCursorB());
+        QTest::mouseClick(plot(window), Qt::LeftButton, Qt::NoModifier, clickB);
+        QVERIFY(overlay->hasCursorA() && overlay->hasCursorB());
+        QVERIFY(overlay->cursorBX() > overlay->cursorAX());
+
+        // Turn off cursor mode and verify Shift/Alt clicks still place A and B.
+        cursorToggle->click();
+        QVERIFY(!overlay->isCursorModeEnabled());
+        clearCursors->click();
+        QTest::mouseClick(plot(window), Qt::LeftButton, Qt::ShiftModifier, clickA);
+        QTest::mouseClick(plot(window), Qt::LeftButton, Qt::AltModifier, clickB);
+        QVERIFY(overlay->hasCursorA() && overlay->hasCursorB());
+        QVERIFY(overlay->cursorBX() > overlay->cursorAX());
+
+        // With curves plotted, writeCsv() exports merged time-series rows.
+        {
+            QString curveCsv;
+            QTextStream out(&curveCsv);
+            window.writeCsv(out);
+            out.flush();
+            const QStringList lines = curveCsv.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            QCOMPARE(lines.first(),
+                     QString(QChar(0xFEFF)) + QStringLiteral("time_s,01 · Motors / Angle,02 · Motors / Angle"));
+            QVERIFY(lines.contains(QStringLiteral("0,10,")));
+            QVERIFY(lines.contains(QStringLiteral("0.1,,-10")));
+            QVERIFY(lines.contains(QStringLiteral("0.25,30,")));
+            QVERIFY(lines.contains(QStringLiteral("0.5,50,")));
+            QVERIFY(lines.contains(QStringLiteral("0.6,,-20")));
+            QVERIFY(lines.contains(QStringLiteral("0.75,20,")));
+            QVERIFY(lines.contains(QStringLiteral("1,40,")));
+        }
+
+        // savePlotImage() produces a valid non-empty PNG.
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString pngPath = tempDir.filePath(QStringLiteral("protocol_analysis.png"));
+        QVERIFY(window.savePlotImage(pngPath));
+        QVERIFY(QFileInfo(pngPath).size() > 0);
+        const QImage exported(pngPath);
+        QVERIFY(!exported.isNull());
+        QVERIFY(exported.width() > 0 && exported.height() > 0);
+    }
+
+    void triggerMarkersRenderAndClearWithData()
+    {
+        ProtocolAnalysisWindow window;
+        start(window);
+        window.resize(1280, 720);
+        QApplication::processEvents();
+
+        auto *overlay = window.measurementOverlay();
+        QVERIFY(overlay);
+        QVERIFY(overlay->eventMarkers().isEmpty());
+
+        const QDateTime t0 = QDateTime::fromString(QStringLiteral("2026-12-26T12:00:00.000Z"), Qt::ISODateWithMs);
+        window.appendRecord(t0, motorFrame(1, 1000, 100));
+        auto *table = values(window);
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        window.appendRecord(t0.addMSecs(500), motorFrame(1, 5000, 250));
+        QTRY_VERIFY(plot(window)->isVisible());
+        QApplication::processEvents();
+
+        window.addTriggerMarker(QStringLiteral("CRC 错误"));
+        QCOMPARE(overlay->eventMarkers().size(), 1);
+        QVERIFY(qAbs(overlay->eventMarkers().first().x - 0.5) < 1e-6);
+        QCOMPARE(overlay->eventMarkers().first().label, QStringLiteral("CRC 错误"));
+
+        // Exercise cursor-vs-marker badge collision and headless paint.
+        overlay->setCursorA(0.5);
+        overlay->addEventMarker(0.5, QStringLiteral("Angle = 50 越限"));
+        QCOMPARE(overlay->eventMarkers().size(), 2);
+
+        const QPixmap pixmap = plot(window)->grab();
+        QVERIFY(!pixmap.isNull());
+        QVERIFY(pixmap.width() > 0 && pixmap.height() > 0);
+
+        window.clearData();
+        QVERIFY(overlay->eventMarkers().isEmpty());
+    }
+
+    void minimizedWindowContinuesCapturingWithoutDroppingHalfFrames()
+    {
+        ProtocolAnalysisWindow window;
+        start(window);
+        const QDateTime t0 = QDateTime::fromString(QStringLiteral("2026-12-26T12:00:00.000Z"), Qt::ISODateWithMs);
+        window.appendRecord(t0, motorFrame(1, 1000, 100));
+        auto *table = values(window);
+        QCOMPARE(table->rowCount(), 3);
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        QCOMPARE(plot(window)->points(0).size(), 1);
+
+        // Start a split stream frame before minimizing, then finish it while minimized.
+        const QByteArray second = motorFrame(1, 2500, 150);
+        const QByteArray third = motorFrame(1, 4000, 200);
+        window.appendRecord(t0.addMSecs(100), second.left(5), true);
+
+        window.showMinimized();
+        QVERIFY(window.isMinimized());
+        QVERIFY(window.isVisible());
+        QCOMPARE(plot(window)->refreshRate(), 0);
+        QVERIFY(!plot(window)->updatesEnabled());
+
+        window.appendRecord(t0.addMSecs(200), second.mid(5), true);
+        window.appendRecord(t0.addMSecs(400), third, true);
+
+        QCOMPARE(window.validFrameCount(), qint64(3));
+        QCOMPARE(plot(window)->points(0).size(), 3);
+        QVERIFY(qAbs(plot(window)->points(0).at(1).y() - 25.0) < 1e-6);
+        QVERIFY(qAbs(plot(window)->points(0).at(2).y() - 40.0) < 1e-6);
+        QVERIFY(!window.m_valueTimer->isActive());
+
+        window.showNormal();
+        QVERIFY(plot(window)->refreshRate() > 0);
+        QVERIFY(plot(window)->updatesEnabled());
+        QCOMPARE(table->item(0, 3)->text(), QStringLiteral("40"));
+    }
+
+    void hardwareTimestampFieldDrivesXAxisAndHandlesMcuReboot()
+    {
+        auto item = AppProtocol::defaultTemplate();
+        item.name = QStringLiteral("HwClock");
+        item.commandOffset = 3;
+        item.commandSize = 1;
+        item.payloadOffset = 4;
+        item.payloadFields = {
+            {QStringLiteral("ts"), 0, AppPlot::BinaryType::UInt32, AppPlot::ByteOrder::LittleEndian, 1.0, 0.0},
+            {QStringLiteral("val"), 4, AppPlot::BinaryType::Int16, AppPlot::ByteOrder::LittleEndian, 0.1, 0.0}};
+        item.timestampField = QStringLiteral("ts");
+        item.timestampUnitSeconds = 0.001;
+
+        const auto makeFrame = [](quint32 tsMs, qint16 val) {
+            QByteArray frame = QByteArray::fromHex("AA550610");
+            frame.append(char(tsMs & 0xff));
+            frame.append(char((tsMs >> 8) & 0xff));
+            frame.append(char((tsMs >> 16) & 0xff));
+            frame.append(char((tsMs >> 24) & 0xff));
+            frame.append(char(val & 0xff));
+            frame.append(char((quint16(val) >> 8) & 0xff));
+            frame += AppChecksum::calculate(frame, QStringLiteral("crc16-modbus"), AppChecksum::ByteOrder::LittleEndian)
+                         .bytes;
+            return frame;
+        };
+
+        ProtocolAnalysisWindow window;
+        window.setProtocolTemplates({item}, item.name);
+        window.setParsingEnabled(true);
+        window.show();
+        values(window)->item(1, 0)->setCheckState(Qt::Checked); // "val"
+
+        // All frames arrive in a single host timestamp burst; X spacing must come from hardware ts.
+        const QDateTime burstTime =
+            QDateTime::fromString(QStringLiteral("2026-12-26T12:00:00.000Z"), Qt::ISODateWithMs);
+        window.appendRecord(burstTime, makeFrame(1000, 100));
+        window.appendRecord(burstTime, makeFrame(1250, 200));
+        window.appendRecord(burstTime, makeFrame(1500, 300));
+        // MCU reboot: device timestamp wraps backward to 50 ms, then 150 ms.
+        window.appendRecord(burstTime, makeFrame(50, 400));
+        window.appendRecord(burstTime, makeFrame(150, 500));
+
+        const QVector<QPointF> pts = plot(window)->points(0);
+        QCOMPARE(pts.size(), 5);
+        QVERIFY(qAbs(pts.at(0).x() - 0.0) < 1e-6);
+        QVERIFY(qAbs(pts.at(1).x() - 0.25) < 1e-6);
+        QVERIFY(qAbs(pts.at(2).x() - 0.50) < 1e-6);
+        QVERIFY(qAbs(pts.at(3).x() - 0.0) < 1e-6);
+        QVERIFY(qAbs(pts.at(4).x() - 0.10) < 1e-6);
+        QVERIFY(qAbs(pts.at(2).y() - 30.0) < 1e-6);
+    }
+
+    void locateRecordRequestedEmitsFromToolbarAndDoubleClickAndSelectsInDataTable()
+    {
+        ProtocolAnalysisWindow window;
+        start(window);
+        window.resize(1280, 720);
+        QApplication::processEvents();
+
+        const QDateTime t0 = QDateTime::fromString(QStringLiteral("2026-12-26T12:00:00.000Z"), Qt::ISODateWithMs);
+        window.appendRecord(t0, motorFrame(1, 1000, 100), false, 101);
+        values(window)->item(0, 0)->setCheckState(Qt::Checked);
+        window.appendRecord(t0.addMSecs(500), motorFrame(1, 3000, 150), false, 102);
+        window.appendRecord(t0.addMSecs(1000), motorFrame(1, 5000, 200), false, 103);
+        QTRY_VERIFY(plot(window)->isVisible());
+        QApplication::processEvents();
+
+        auto *overlay = window.measurementOverlay();
+        auto *locateBtn = window.findChild<QToolButton *>(QStringLiteral("protocolAnalysisLocateFrame"));
+        QVERIFY(overlay && locateBtn);
+
+        QSignalSpy locateSpy(&window, &ProtocolAnalysisWindow::locateRecordRequested);
+
+        // 1. Cursor A takes priority.
+        overlay->setCursorA(0.48);
+        locateBtn->click();
+        QCOMPARE(locateSpy.count(), 1);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(102));
+
+        // 2. Without Cursor A, latest trigger marker with recordId takes priority.
+        overlay->clearCursors();
+        window.addTriggerMarker(QStringLiteral("Fault"), 101);
+        locateBtn->click();
+        QCOMPARE(locateSpy.count(), 2);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(101));
+
+        // 3. Without Cursor A or markers, falls back to latest record.
+        overlay->clearEventMarkers();
+        locateBtn->click();
+        QCOMPARE(locateSpy.count(), 3);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(103));
+
+        // 4. Double-click on plot near a marker emits marker's recordId; away from marker emits nearest X recordId.
+        overlay->addEventMarker(0.5, QStringLiteral("Peak"), QColor(), 102);
+        const QRectF pr = overlay->plotRect();
+        const double xMin = overlay->viewXMinimum();
+        const double xMax = overlay->viewXMaximum();
+        const int rawMarkerPx = qRound(pr.left() + (0.5 - xMin) / qMax(1e-6, xMax - xMin) * pr.width());
+        const int markerPx = qBound(int(std::ceil(pr.left())) + 1, rawMarkerPx, int(std::floor(pr.right())) - 1);
+        QTest::mouseDClick(plot(window), Qt::LeftButton, Qt::NoModifier, QPoint(markerPx, qRound(pr.center().y())));
+        QCOMPARE(locateSpy.count(), 4);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(102));
+
+        // 5. DataTableWindow::selectRecordById clears active filters if needed and selects the record.
+        DataTableWindow dataTable;
+        QVector<DataTableRecord> records;
+        for (qint64 id : {101, 102, 103}) {
+            DataTableRecord rec;
+            rec.recordIndex = id;
+            rec.timestamp = t0.addMSecs((id - 101) * 500);
+            rec.direction = id == 102 ? QStringLiteral("TX") : QStringLiteral("RX");
+            rec.bytes = motorFrame(1, qint16((id - 100) * 1000));
+            rec.length = int(rec.bytes.size());
+            rec.hex = bytesToHex(rec.bytes);
+            records.append(rec);
+        }
+        dataTable.setRecords(records);
+        auto *filterEdit = dataTable.findChild<FluentQt::SearchLineEdit *>();
+        QVERIFY(filterEdit);
+        filterEdit->setText(QStringLiteral("NOMATCH_FILTER_STRING"));
+        QVERIFY(dataTable.selectRecordById(102));
+        QVERIFY(filterEdit->text().isEmpty());
+        QVERIFY(!dataTable.selectRecordById(9999));
     }
 };
 

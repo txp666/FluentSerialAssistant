@@ -84,6 +84,8 @@ add_executable(FluentSerialAssistant
     src/app/control/session_control.h
     src/app/control/workbench_control_service.cpp
     src/app/control/workbench_control_service.h
+    src/app/core/anomaly_trigger.cpp
+    src/app/core/anomaly_trigger.h
     src/app/core/ansi_text_processor.cpp
     src/app/core/ansi_text_processor.h
     src/app/core/app_i18n.cpp
@@ -94,6 +96,8 @@ add_executable(FluentSerialAssistant
     src/app/core/async_file_writer.h
     src/app/core/font_preferences.cpp
     src/app/core/font_preferences.h
+    src/app/core/frame_inspector.cpp
+    src/app/core/frame_inspector.h
     src/app/core/checksum_utils.cpp
     src/app/core/checksum_utils.h
     src/app/core/hex_utils.cpp
@@ -104,6 +108,8 @@ add_executable(FluentSerialAssistant
     src/app/core/protocol_template.h
     src/app/core/script_runner.cpp
     src/app/core/script_runner.h
+    src/app/core/session_capture.cpp
+    src/app/core/session_capture.h
     src/app/core/text_encoding.cpp
     src/app/core/text_encoding.h
     src/app/core/terminal_color_rules.cpp
@@ -133,6 +139,8 @@ add_executable(FluentSerialAssistant
     src/app/view/dialog_button_normalizer.h
     src/app/view/main_window.cpp
     src/app/view/main_window.h
+    src/app/view/plot_measurement_overlay.cpp
+    src/app/view/plot_measurement_overlay.h
     src/app/view/plot_parser_dialog.cpp
     src/app/view/plot_parser_dialog.h
     src/app/view/protocol_template_window.cpp
@@ -155,6 +163,7 @@ add_executable(FluentSerialAssistant
     src/app/view/workbench_sessions_page.h
     src/app/view/workbench/workbench_page_checksum.cpp
     src/app/view/workbench/workbench_page_auto_reply.cpp
+    src/app/view/workbench/workbench_page_capture_trigger.cpp
     src/app/view/workbench/workbench_page_connection.cpp
     src/app/view/workbench/workbench_page_control.cpp
     src/app/view/workbench/workbench_page_data_table.cpp
@@ -229,7 +238,7 @@ if(BUILD_TESTING)
     )
     get_target_property(workbench_test_libraries FluentSerialAssistant LINK_LIBRARIES)
     target_link_libraries(FluentSerialTestSupport PUBLIC ${workbench_test_libraries})
-    foreach(test_name IN ITEMS data_table_model frame_codecs plot_value_parser control_service workbench_data_table workbench_quick_plot workbench_reliability protocol_windows protocol_analysis terminal_view terminal_colors
+    foreach(test_name IN ITEMS data_table_model frame_codecs plot_value_parser phase3b_core control_service workbench_data_table workbench_quick_plot workbench_reliability protocol_windows protocol_analysis terminal_view terminal_colors
                                auto_reply virtual_serial_pair virtual_serial_workbench update_downloader update_installer
                                update_ui update_manager main_window)
         add_executable(tst_${test_name} tests/tst_${test_name}.cpp)

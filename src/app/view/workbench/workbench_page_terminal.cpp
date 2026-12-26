@@ -617,7 +617,7 @@ void WorkbenchPage::updateFrameControlState()
 }
 
 void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &data, bool updateStats,
-                                 const QString &sourceLabel, bool receivedAsStream)
+                                 const QString &sourceLabel, bool receivedAsStream, const QDateTime &overrideTimestamp)
 {
     if (data.isEmpty()) {
         return;
@@ -629,7 +629,7 @@ void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &da
         flushRxFrameBuffer();
     }
 
-    const QDateTime now = QDateTime::currentDateTime();
+    const QDateTime now = overrideTimestamp.isValid() ? overrideTimestamp : QDateTime::currentDateTime();
     SessionRecord record;
     record.timestamp = now;
     record.direction = direction;
@@ -656,22 +656,39 @@ void WorkbenchPage::appendRecord(RecordDirection direction, const QByteArray &da
         }
     }
     m_records.append(record);
+    const qint64 recordId = m_firstRecordIndex + m_records.size() - 1;
     m_retainedRecordBytes += recordByteSize(record);
-    m_pendingRecordIndexes.append(m_firstRecordIndex + m_records.size() - 1);
-    writeAutoLogRecord(record);
-    appendQuickPlotRecord(record);
+    m_pendingRecordIndexes.append(recordId);
+    if (!m_replayingCapture) {
+        writeAutoLogRecord(record);
+    }
+    appendQuickPlotRecord(record, recordId);
     if (direction == RecordDirection::Rx) {
         if (m_protocolAnalysisWindow) {
-            m_protocolAnalysisWindow->appendRecord(record.timestamp, record.bytes, record.receivedAsStream);
+            m_protocolAnalysisWindow->appendRecord(record.timestamp, record.bytes, record.receivedAsStream, recordId);
         }
         updateModbusResponseStatus(data);
     }
 
     if (direction == RecordDirection::Rx && updateStats) {
         m_rxCount += data.size();
-        writeReceiveCaptureData(data);
+        if (!m_replayingCapture) {
+            writeReceiveCaptureData(data);
+        }
     } else if (direction == RecordDirection::Tx && updateStats) {
         m_txCount += data.size();
+    }
+
+    if (!m_replayingCapture) {
+        if (m_sessionCaptureWriter.isOpen()) {
+            m_sessionCaptureWriter.append(
+                AppCapture::serializeEntryLine(recordToCaptureEntry(record, m_sessionCaptureStartTime)));
+            ++m_sessionCaptureRecordCount;
+            updateSessionCaptureUi();
+        }
+        if (direction == RecordDirection::Rx) {
+            evaluateTriggerOnRecord(recordId, record);
+        }
     }
 
     trimRecords();

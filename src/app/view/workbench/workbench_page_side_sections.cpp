@@ -5,6 +5,8 @@
 #include "app/view/protocol_template_window.h"
 #include "app/view/workbench/workbench_page_internal.h"
 
+#include <QtGui/QShortcut>
+
 using namespace FluentQt;
 using namespace WorkbenchPagePrivate;
 
@@ -81,8 +83,67 @@ QWidget *WorkbenchPage::createConnectionSection()
     connectionOptionsGrid->addWidget(m_autoReconnectCheck, 1, 1);
     root->addWidget(connectionOptions);
 
+    m_signalPanelToggle =
+        new TransparentPushButton(icon(FluentIcon::DeveloperTools), AppI18n::text("信号线与脉冲"), section);
+    m_signalPanelToggle->setObjectName(QStringLiteral("connectionSignalPanelToggle"));
+    m_signalPanelToggle->setFixedHeight(CompactControlHeight);
+    m_signalPanelToggle->setCheckable(true);
+    m_signalPanelToggle->setChecked(false);
+    root->addWidget(m_signalPanelToggle);
+
+    m_signalPanel = new QWidget(section);
+    m_signalPanel->setObjectName(QStringLiteral("connectionSignalPanel"));
+    m_signalPanel->installEventFilter(this);
+    auto *signalPanelLayout = new QVBoxLayout(m_signalPanel);
+    signalPanelLayout->setContentsMargins(0, 0, 0, 0);
+    signalPanelLayout->setSpacing(6);
+
+    m_pinStatusLabel = new CaptionLabel(QStringLiteral("—"), m_signalPanel);
+    m_pinStatusLabel->setObjectName(QStringLiteral("connectionPinStatus"));
+    QFont pinFont = AppFontPreferences::terminalFont();
+    pinFont.setPixelSize(12);
+    m_pinStatusLabel->setFont(pinFont);
+    AppUi::setMutedTextColor(m_pinStatusLabel);
+    signalPanelLayout->addWidget(m_pinStatusLabel);
+
+    auto *pulseRow = new QHBoxLayout;
+    pulseRow->setSpacing(8);
+    m_resetPulseButton = new PushButton(icon(FluentIcon::Sync), AppI18n::text("复位脉冲"), m_signalPanel);
+    m_resetPulseButton->setObjectName(QStringLiteral("connectionResetPulse"));
+    m_resetPulseButton->setFixedHeight(CompactControlHeight);
+    setButtonRowControlPolicy(m_resetPulseButton);
+    m_sendBreakButton = new PushButton(icon(FluentIcon::PowerButton), AppI18n::text("发送 Break"), m_signalPanel);
+    m_sendBreakButton->setObjectName(QStringLiteral("connectionSendBreak"));
+    m_sendBreakButton->setFixedHeight(CompactControlHeight);
+    setButtonRowControlPolicy(m_sendBreakButton);
+    pulseRow->addWidget(m_resetPulseButton, 1, Qt::AlignVCenter);
+    pulseRow->addWidget(m_sendBreakButton, 1, Qt::AlignVCenter);
+    signalPanelLayout->addLayout(pulseRow);
+    m_signalPanel->setVisible(false);
+    root->addWidget(m_signalPanel);
+
     m_connectButton = new PrimaryPushButton(icon(FluentIcon::Connect), AppI18n::text("连接"), section);
+    m_connectButton->setFixedHeight(CompactControlHeight);
     root->addWidget(m_connectButton);
+
+    m_reconnectBar = new QWidget(section);
+    m_reconnectBar->setObjectName(QStringLiteral("connectionReconnectBar"));
+    auto *reconnectLayout = new QHBoxLayout(m_reconnectBar);
+    reconnectLayout->setContentsMargins(0, 0, 0, 0);
+    reconnectLayout->setSpacing(8);
+    m_reconnectStatusLabel = new CaptionLabel(AppI18n::text("正在尝试自动重连"), m_reconnectBar);
+    m_reconnectStatusLabel->setObjectName(QStringLiteral("connectionReconnectStatus"));
+    m_reconnectStatusLabel->setTextColor(QColor(171, 103, 0), QColor(255, 209, 102));
+    m_reconnectStatusLabel->setWordWrap(true);
+    m_reconnectStatusLabel->setMinimumWidth(0);
+    m_reconnectStatusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_cancelReconnectButton = new PushButton(AppI18n::text("取消重连"), m_reconnectBar);
+    m_cancelReconnectButton->setObjectName(QStringLiteral("connectionCancelReconnect"));
+    m_cancelReconnectButton->setFixedHeight(CompactControlHeight);
+    reconnectLayout->addWidget(m_reconnectStatusLabel, 1, Qt::AlignVCenter);
+    reconnectLayout->addWidget(m_cancelReconnectButton, 0, Qt::AlignVCenter);
+    m_reconnectBar->setVisible(false);
+    root->addWidget(m_reconnectBar);
 
     connect(m_portCombo, &ComboBox::currentIndexChanged, this, [this](int) {
         const QString currentPort = m_portCombo->currentData().toString();
@@ -111,6 +172,22 @@ QWidget *WorkbenchPage::createConnectionSection()
                                    QSerialPort::HardwareControl);
         }
     });
+    connect(m_baudCombo, &EditableComboBox::activated, this, [this](int) { applyOnlineBaudRate(); });
+    connect(m_baudCombo, &QLineEdit::editingFinished, this, [this]() { applyOnlineBaudRate(); });
+    connect(m_baudCombo, &EditableComboBox::currentTextChanged, this, [this](const QString &) {
+        if (m_baudCombo && !m_baudCombo->hasFocus()) {
+            applyOnlineBaudRate();
+        }
+    });
+    connect(m_signalPanelToggle, &TransparentPushButton::toggled, this, [this](bool checked) {
+        if (m_signalPanel) {
+            m_signalPanel->setVisible(checked);
+        }
+        syncPinStatusTimer();
+    });
+    connect(m_resetPulseButton, &PushButton::clicked, this, &WorkbenchPage::triggerResetPulse);
+    connect(m_sendBreakButton, &PushButton::clicked, this, &WorkbenchPage::triggerBreakPulse);
+    connect(m_cancelReconnectButton, &PushButton::clicked, this, &WorkbenchPage::cancelReconnect);
     connect(m_refreshButton, &ToolButton::clicked, this, &WorkbenchPage::refreshPorts);
     connect(m_connectButton, &PrimaryPushButton::clicked, this, &WorkbenchPage::onConnectClicked);
     connect(m_rtsCheck, &CheckBox::toggled, this, [this](bool checked) {
@@ -145,8 +222,7 @@ QWidget *WorkbenchPage::createConnectionSection()
         AppSettings settings;
         settings.setValue(QStringLiteral("serial/autoReconnect"), checked);
         if (!checked && m_reconnectTimer.isActive()) {
-            m_reconnectTimer.stop();
-            emit sessionSummaryChanged();
+            cancelReconnect();
         }
     });
 
@@ -880,39 +956,58 @@ QWidget *WorkbenchPage::createPacketSection()
     }
     m_packetSaveButton = new PushButton(icon(FluentIcon::Save), AppI18n::text("保存"), section);
     m_packetLoadButton = new PushButton(icon(FluentIcon::Edit), AppI18n::text("填入发送"), section);
+    m_packetSaveButton->setFixedHeight(CompactControlHeight);
+    m_packetLoadButton->setFixedHeight(CompactControlHeight);
     setButtonRowControlPolicy(m_packetSaveButton);
     setButtonRowControlPolicy(m_packetLoadButton);
-    moveRow->addWidget(m_packetUpButton);
-    moveRow->addWidget(m_packetDownButton);
-    moveRow->addWidget(m_packetSaveButton);
-    moveRow->addWidget(m_packetLoadButton);
+    moveRow->addWidget(m_packetUpButton, 0, Qt::AlignVCenter);
+    moveRow->addWidget(m_packetDownButton, 0, Qt::AlignVCenter);
+    moveRow->addWidget(m_packetSaveButton, 1, Qt::AlignVCenter);
+    moveRow->addWidget(m_packetLoadButton, 1, Qt::AlignVCenter);
     root->addLayout(moveRow);
 
     auto *ioRow = new QHBoxLayout;
     ioRow->setSpacing(8);
     m_packetImportButton = new PushButton(icon(FluentIcon::Download), AppI18n::text("导入 JSON"), section);
     m_packetExportButton = new PushButton(icon(FluentIcon::SaveAs), AppI18n::text("导出 JSON"), section);
+    m_packetImportButton->setFixedHeight(CompactControlHeight);
+    m_packetExportButton->setFixedHeight(CompactControlHeight);
     setButtonRowControlPolicy(m_packetImportButton);
     setButtonRowControlPolicy(m_packetExportButton);
-    ioRow->addWidget(m_packetImportButton);
-    ioRow->addWidget(m_packetExportButton);
+    ioRow->addWidget(m_packetImportButton, 1, Qt::AlignVCenter);
+    ioRow->addWidget(m_packetExportButton, 1, Qt::AlignVCenter);
     root->addLayout(ioRow);
+
+    m_packetBatchDelayEdit = createNumberEdit(section, 0, 0, 60000);
+    m_packetBatchDelayEdit->setObjectName(QStringLiteral("packetBatchDelayEdit"));
+    addFormRow(root, AppI18n::text("包间延时"), m_packetBatchDelayEdit, unitLabel(QStringLiteral("ms"), section));
 
     auto *actionRow = new QHBoxLayout;
     actionRow->setSpacing(8);
     m_packetSendButton = new PrimaryPushButton(icon(FluentIcon::Send), AppI18n::text("发送"), section);
     m_packetBatchSendButton = new PushButton(icon(FluentIcon::SendFill), AppI18n::text("批量发送"), section);
     m_packetDeleteButton = new PushButton(icon(FluentIcon::Delete), AppI18n::text("删除"), section);
+    m_packetSendButton->setFixedHeight(CompactControlHeight);
+    m_packetBatchSendButton->setFixedHeight(CompactControlHeight);
+    m_packetDeleteButton->setFixedHeight(CompactControlHeight);
     setButtonRowControlPolicy(m_packetSendButton);
     setButtonRowControlPolicy(m_packetBatchSendButton);
     setButtonRowControlPolicy(m_packetDeleteButton);
-    actionRow->addWidget(m_packetSendButton);
-    actionRow->addWidget(m_packetBatchSendButton);
-    actionRow->addWidget(m_packetDeleteButton);
+    actionRow->addWidget(m_packetSendButton, 1, Qt::AlignVCenter);
+    actionRow->addWidget(m_packetBatchSendButton, 1, Qt::AlignVCenter);
+    actionRow->addWidget(m_packetDeleteButton, 1, Qt::AlignVCenter);
     root->addLayout(actionRow);
 
-    connect(m_packetList, &ListWidget::currentRowChanged, this, [this](int row) { applyPacket(row); });
+    connect(m_packetList, &ListWidget::currentRowChanged, this, [this](int row) {
+        previewPacket(row);
+        updatePacketActionState();
+    });
     connect(m_packetList, &ListWidget::itemSelectionChanged, this, &WorkbenchPage::updatePacketActionState);
+    connect(m_packetList, &ListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (item) {
+            sendPacket(m_packetList->row(item));
+        }
+    });
     connect(m_packetSaveButton, &PushButton::clicked, this, &WorkbenchPage::saveCurrentPacket);
     connect(m_packetLoadButton, &PushButton::clicked, this, [this]() { applyPacket(m_packetList->currentRow()); });
     connect(m_packetDeleteButton, &PushButton::clicked, this, &WorkbenchPage::removeSelectedPacket);
@@ -922,6 +1017,16 @@ QWidget *WorkbenchPage::createPacketSection()
     connect(m_packetExportButton, &PushButton::clicked, this, &WorkbenchPage::exportSendPackets);
     connect(m_packetUpButton, &ToolButton::clicked, this, [this]() { moveSelectedPacket(-1); });
     connect(m_packetDownButton, &ToolButton::clicked, this, [this]() { moveSelectedPacket(1); });
+
+    for (int i = 0; i < 9; ++i) {
+        auto *shortcut = new QShortcut(QKeySequence(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i)), this);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut, &QShortcut::activated, this, [this, i]() {
+            if (i < m_sendPackets.size()) {
+                sendPacket(i);
+            }
+        });
+    }
 
     updatePacketTable();
     makeCollapsibleCard(section, QStringLiteral("packets"));

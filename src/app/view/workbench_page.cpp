@@ -29,6 +29,7 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
     reloadTerminalColors();
 
     setupSerialSignals();
+    setupCaptureAndTriggerRuntime();
 
     connect(&m_flushTimer, &QTimer::timeout, this, [this]() {
         flushPendingLines();
@@ -64,6 +65,18 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
             emit sessionSummaryChanged();
         }
     });
+    m_portHotplugTimer.setInterval(2000);
+    connect(&m_portHotplugTimer, &QTimer::timeout, this, &WorkbenchPage::pollHotplugPorts);
+    m_pinStatusTimer.setInterval(500);
+    connect(&m_pinStatusTimer, &QTimer::timeout, this, [this]() {
+        if (!m_serial.isOpen() || !m_signalPanel || !m_signalPanel->isVisible()) {
+            m_pinStatusTimer.stop();
+            return;
+        }
+        updatePinStatusLabel();
+    });
+    m_packetBatchTimer.setSingleShot(true);
+    connect(&m_packetBatchTimer, &QTimer::timeout, this, &WorkbenchPage::sendNextPendingBatchPacket);
     connect(&m_receiveCaptureWriter, &AsyncFileWriter::writeFailed, this, [this](const QString &error) {
         if (m_saveReceiveCheck) {
             const QSignalBlocker blocker(m_saveReceiveCheck);
@@ -96,6 +109,8 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
     connect(ThemeManager::instance(), &ThemeManager::effectiveThemeChanged, this, [this]() { renderTerminal(); });
     connect(FluentConfig::instance(), &FluentConfig::localeNameChanged, this, [this]() {
         updateConnectionUi(m_serial.isOpen());
+        updateReconnectBar();
+        updatePinStatusLabel();
         updateCounters();
         updateHistoryCombo();
         updateReceiveModeButton();
@@ -111,6 +126,10 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
         updateAutoLogStatus();
         updateFileSendUi(m_fileSendFile.isOpen());
         updateFileProgress();
+        updateTriggerUi();
+        updateTriggerStatusUi();
+        updateSessionCaptureUi();
+        updateReplayUi();
         renderTerminal();
         updateTerminalFollowButton();
     });
@@ -139,9 +158,14 @@ WorkbenchPage::WorkbenchPage(QWidget *parent, bool restoreSavedSession, bool all
         updateAutoLogStatus();
     }
     updateConnectionUi(false);
+    updateReconnectBar();
+    updatePinStatusLabel();
     updateCounters();
     updateRateStats();
     updateHistoryCombo();
+    if (!m_serial.isOpen()) {
+        m_portHotplugTimer.start();
+    }
 
     if (allowAutoOpen && m_autoOpenCheck && m_autoOpenCheck->isChecked()) {
         const QString autoOpenPort = currentSerialConfig().portName;
@@ -194,8 +218,15 @@ WorkbenchPage::~WorkbenchPage()
         m_fileSendFile.close();
     }
     m_reconnectTimer.stop();
+    m_portHotplugTimer.stop();
+    m_pinStatusTimer.stop();
+    cancelPendingBatchPackets();
     m_macroTimer.stop();
     m_protocolStatusTimer.stop();
+    m_triggerPostTimer.stop();
+    m_triggerIdleTimer.stop();
+    m_replayTimer.stop();
+    stopSessionCapture();
     closeAutoLog();
     closeReceiveCapture();
     m_serial.closePort();
@@ -286,11 +317,15 @@ void WorkbenchPage::hideEvent(QHideEvent *event)
     if (m_terminalSearchBar) {
         m_terminalSearchBar->hide();
     }
+    m_pinStatusTimer.stop();
     AppPage::hideEvent(event);
 }
 
 bool WorkbenchPage::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == m_signalPanel && (event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
+        syncPinStatusTimer();
+    }
     if (watched == m_terminalStatsWidget && (event->type() == QEvent::Resize || event->type() == QEvent::FontChange)) {
         updateTerminalHeaderLayout();
     }

@@ -31,8 +31,21 @@ void WorkbenchPage::showDataTableWindow()
                 m_dataTableWindow->setChecksumConfig(checksumAlgorithmKey(), checksumByteOrder());
             }
         };
+        const auto updateVisibleProtocolTemplates = [this]() {
+            if (m_dataTableWindow->isVisible()) {
+                m_dataTableWindow->setProtocolTemplates(m_protocolTemplates, selectedProtocolTemplate().name,
+                                                        m_protocolEnabledCheck && m_protocolEnabledCheck->isChecked());
+            }
+        };
         connect(m_checksumAlgorithmCombo, &FluentQt::ComboBox::currentIndexChanged, this, updateVisibleChecksum);
         connect(m_checksumByteOrderCombo, &FluentQt::ComboBox::currentIndexChanged, this, updateVisibleChecksum);
+        if (m_protocolTemplateCombo) {
+            connect(m_protocolTemplateCombo, &FluentQt::ComboBox::currentIndexChanged, this,
+                    updateVisibleProtocolTemplates);
+        }
+        if (m_protocolEnabledCheck) {
+            connect(m_protocolEnabledCheck, &FluentQt::CheckBox::toggled, this, updateVisibleProtocolTemplates);
+        }
         connect(FluentQt::FluentConfig::instance(), &FluentQt::FluentConfig::localeNameChanged, this,
                 refreshVisibleTable);
     }
@@ -47,6 +60,8 @@ void WorkbenchPage::refreshDataTableWindow()
 {
     if (m_dataTableWindow) {
         m_dataTableWindow->setChecksumConfig(checksumAlgorithmKey(), checksumByteOrder());
+        m_dataTableWindow->setProtocolTemplates(m_protocolTemplates, selectedProtocolTemplate().name,
+                                                m_protocolEnabledCheck && m_protocolEnabledCheck->isChecked());
         m_dataTableWindow->setRecords(dataTableRecords());
         m_dataTableNextRecordIndex = m_firstRecordIndex + m_records.size();
     }

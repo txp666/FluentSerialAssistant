@@ -1,10 +1,13 @@
 #include "app/core/script_runner.h"
 
 #include "app/core/app_i18n.h"
+#include "app/core/hex_utils.h"
 
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QMutexLocker>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QThread>
+#include <QtCore/QVariantMap>
 #include <QtQml/QJSEngine>
 #include <QtQml/QJSValue>
 
@@ -21,13 +24,37 @@ QString normalizedLineEnding(QString value)
     return QStringLiteral("none");
 }
 
+ScriptBridge::SendWithIdCallback wrapSendCallback(ScriptBridge::SendCallback callback)
+{
+    if (!callback) {
+        return {};
+    }
+    return [cb = std::move(callback)](const QString &payload, const QString &lineEnding, qint64 *txRecordId,
+                                      QString *error) {
+        if (txRecordId) {
+            *txRecordId = -1;
+        }
+        return cb(payload, lineEnding, error);
+    };
+}
+
 } // namespace
 
 ScriptBridge::ScriptBridge(QObject *parent) : QObject(parent) {}
 
-void ScriptBridge::setSendTextCallback(SendCallback callback) { m_sendTextCallback = std::move(callback); }
+void ScriptBridge::setSendTextCallback(SendCallback callback)
+{
+    m_sendTextCallback = wrapSendCallback(std::move(callback));
+}
 
-void ScriptBridge::setSendHexCallback(SendCallback callback) { m_sendHexCallback = std::move(callback); }
+void ScriptBridge::setSendHexCallback(SendCallback callback)
+{
+    m_sendHexCallback = wrapSendCallback(std::move(callback));
+}
+
+void ScriptBridge::setSendTextWithIdCallback(SendWithIdCallback callback) { m_sendTextCallback = std::move(callback); }
+
+void ScriptBridge::setSendHexWithIdCallback(SendWithIdCallback callback) { m_sendHexCallback = std::move(callback); }
 
 void ScriptBridge::setReceivedTextCallback(StringCallback callback) { m_receivedTextCallback = std::move(callback); }
 
@@ -39,7 +66,22 @@ void ScriptBridge::setLastRxHexCallback(StringCallback callback) { m_lastRxHexCa
 
 void ScriptBridge::setRecordsCallback(RecordsCallback callback) { m_recordsCallback = std::move(callback); }
 
+void ScriptBridge::setRecordsSinceCallback(RecordsSinceCallback callback)
+{
+    m_recordsSinceCallback = std::move(callback);
+}
+
+void ScriptBridge::setNextRecordIdCallback(NextRecordIdCallback callback)
+{
+    m_nextRecordIdCallback = std::move(callback);
+}
+
 void ScriptBridge::setStopCallback(StopCallback callback) { m_stopCallback = std::move(callback); }
+
+void ScriptBridge::initializeWaitCursor()
+{
+    m_lastWaitCursorId = m_nextRecordIdCallback ? (m_nextRecordIdCallback() - 1) : -1;
+}
 
 bool ScriptBridge::sendText(const QString &payload, const QString &lineEnding)
 {
@@ -60,6 +102,96 @@ QString ScriptBridge::lastRxText() const { return stringFromCallback(m_lastRxTex
 QString ScriptBridge::lastRxHex() const { return stringFromCallback(m_lastRxHexCallback); }
 
 QVariantList ScriptBridge::records() const { return m_recordsCallback ? m_recordsCallback() : QVariantList(); }
+
+QVariant ScriptBridge::waitFor(const QString &pattern, int timeoutMs, const QString &mode, qint64 afterRecordId)
+{
+    if (stopRequested()) {
+        m_lastError = AppI18n::text("脚本已停止");
+        return {};
+    }
+    if (!m_recordsSinceCallback) {
+        m_lastError = AppI18n::text("脚本等待接口不可用");
+        return {};
+    }
+
+    const QString normalizedMode = mode.trimmed().toLower();
+    if (normalizedMode != QStringLiteral("text") && normalizedMode != QStringLiteral("hex") &&
+        normalizedMode != QStringLiteral("regex")) {
+        m_lastError = AppI18n::text("等待匹配模式无效");
+        return {};
+    }
+    if (pattern.isEmpty()) {
+        m_lastError = AppI18n::text("等待匹配内容不能为空");
+        return {};
+    }
+
+    QString compactHexPattern;
+    QRegularExpression regex;
+    if (normalizedMode == QStringLiteral("hex")) {
+        const HexParseResult parsed = parseHexPayload(pattern);
+        if (!parsed.ok || parsed.bytes.isEmpty()) {
+            m_lastError = parsed.errorMessage.isEmpty() ? AppI18n::text("HEX 匹配内容无效") : parsed.errorMessage;
+            return {};
+        }
+        compactHexPattern = QString::fromLatin1(parsed.bytes.toHex()).toUpper();
+    } else if (normalizedMode == QStringLiteral("regex")) {
+        regex = QRegularExpression(pattern);
+        if (!regex.isValid()) {
+            m_lastError = AppI18n::text("正则表达式无效：%1").arg(regex.errorString());
+            return {};
+        }
+    }
+
+    const int boundedTimeout = qBound(1, timeoutMs, 600000);
+    qint64 cursor = (afterRecordId >= 0) ? afterRecordId : m_lastWaitCursorId;
+    QElapsedTimer timer;
+    timer.start();
+
+    while (true) {
+        const QVariantList records = m_recordsSinceCallback(cursor);
+        for (const QVariant &entry : records) {
+            const QVariantMap map = entry.toMap();
+            const qint64 recordId = map.value(QStringLiteral("id"), -1).toLongLong();
+            if (recordId > cursor) {
+                cursor = recordId;
+            }
+            if (map.value(QStringLiteral("direction")).toString() != QStringLiteral("rx")) {
+                continue;
+            }
+
+            bool matched = false;
+            if (normalizedMode == QStringLiteral("text")) {
+                matched = map.value(QStringLiteral("text")).toString().contains(pattern);
+            } else if (normalizedMode == QStringLiteral("hex")) {
+                QString compactRecordHex = map.value(QStringLiteral("hex")).toString();
+                compactRecordHex.remove(QLatin1Char(' '));
+                matched = compactRecordHex.contains(compactHexPattern, Qt::CaseInsensitive);
+            } else if (normalizedMode == QStringLiteral("regex")) {
+                matched = regex.match(map.value(QStringLiteral("text")).toString()).hasMatch();
+            }
+
+            if (matched) {
+                if (recordId >= 0) {
+                    m_lastWaitCursorId = recordId;
+                }
+                m_lastError.clear();
+                return map;
+            }
+        }
+
+        if (stopRequested()) {
+            m_lastError = AppI18n::text("脚本已停止");
+            return {};
+        }
+        const qint64 elapsed = timer.elapsed();
+        if (elapsed >= boundedTimeout) {
+            m_lastError = AppI18n::text("等待响应超时");
+            return {};
+        }
+        const int remaining = static_cast<int>(boundedTimeout - elapsed);
+        QThread::msleep(static_cast<unsigned long>(qMin(remaining, 10)));
+    }
+}
 
 void ScriptBridge::log(const QString &message)
 {
@@ -82,7 +214,8 @@ bool ScriptBridge::stopRequested() const { return m_stopCallback ? m_stopCallbac
 
 QString ScriptBridge::lastError() const { return m_lastError; }
 
-bool ScriptBridge::sendWithCallback(const SendCallback &callback, const QString &payload, const QString &lineEnding)
+bool ScriptBridge::sendWithCallback(const SendWithIdCallback &callback, const QString &payload,
+                                    const QString &lineEnding)
 {
     if (stopRequested()) {
         m_lastError = AppI18n::text("脚本已停止");
@@ -95,12 +228,18 @@ bool ScriptBridge::sendWithCallback(const SendCallback &callback, const QString 
         return false;
     }
 
+    qint64 txRecordId = -1;
     QString error;
-    const bool ok = callback(payload, normalizedLineEnding(lineEnding), &error);
+    const bool ok = callback(payload, normalizedLineEnding(lineEnding), &txRecordId, &error);
     if (!ok) {
         m_lastError = error.isEmpty() ? AppI18n::text("发送失败") : error;
         emit logMessage(QStringLiteral("[ERROR] %1").arg(m_lastError));
         return false;
+    }
+    if (txRecordId >= 0) {
+        m_lastWaitCursorId = txRecordId;
+    } else if (m_nextRecordIdCallback) {
+        m_lastWaitCursorId = m_nextRecordIdCallback() - 1;
     }
     m_lastError.clear();
     return true;
@@ -117,10 +256,23 @@ ScriptRunner::~ScriptRunner() { requestStop(); }
 
 void ScriptRunner::setSendTextCallback(ScriptBridge::SendCallback callback)
 {
+    m_sendTextCallback = wrapSendCallback(std::move(callback));
+}
+
+void ScriptRunner::setSendHexCallback(ScriptBridge::SendCallback callback)
+{
+    m_sendHexCallback = wrapSendCallback(std::move(callback));
+}
+
+void ScriptRunner::setSendTextWithIdCallback(ScriptBridge::SendWithIdCallback callback)
+{
     m_sendTextCallback = std::move(callback);
 }
 
-void ScriptRunner::setSendHexCallback(ScriptBridge::SendCallback callback) { m_sendHexCallback = std::move(callback); }
+void ScriptRunner::setSendHexWithIdCallback(ScriptBridge::SendWithIdCallback callback)
+{
+    m_sendHexCallback = std::move(callback);
+}
 
 void ScriptRunner::setReceivedTextCallback(ScriptBridge::StringCallback callback)
 {
@@ -145,6 +297,16 @@ void ScriptRunner::setLastRxHexCallback(ScriptBridge::StringCallback callback)
 void ScriptRunner::setRecordsCallback(ScriptBridge::RecordsCallback callback)
 {
     m_recordsCallback = std::move(callback);
+}
+
+void ScriptRunner::setRecordsSinceCallback(ScriptBridge::RecordsSinceCallback callback)
+{
+    m_recordsSinceCallback = std::move(callback);
+}
+
+void ScriptRunner::setNextRecordIdCallback(ScriptBridge::NextRecordIdCallback callback)
+{
+    m_nextRecordIdCallback = std::move(callback);
 }
 
 void ScriptRunner::requestStop()
@@ -177,14 +339,17 @@ void ScriptRunner::runScript(const QString &script, const QString &fileName)
     }
 
     ScriptBridge bridge;
-    bridge.setSendTextCallback(m_sendTextCallback);
-    bridge.setSendHexCallback(m_sendHexCallback);
+    bridge.setSendTextWithIdCallback(m_sendTextCallback);
+    bridge.setSendHexWithIdCallback(m_sendHexCallback);
     bridge.setReceivedTextCallback(m_receivedTextCallback);
     bridge.setReceivedHexCallback(m_receivedHexCallback);
     bridge.setLastRxTextCallback(m_lastRxTextCallback);
     bridge.setLastRxHexCallback(m_lastRxHexCallback);
     bridge.setRecordsCallback(m_recordsCallback);
+    bridge.setRecordsSinceCallback(m_recordsSinceCallback);
+    bridge.setNextRecordIdCallback(m_nextRecordIdCallback);
     bridge.setStopCallback([this]() { return stopRequested(); });
+    bridge.initializeWaitCursor();
     connect(&bridge, &ScriptBridge::logMessage, this, &ScriptRunner::logMessage);
 
     engine.globalObject().setProperty(QStringLiteral("serial"), engine.newQObject(&bridge));

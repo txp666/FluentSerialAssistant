@@ -28,6 +28,7 @@ class ProtocolTemplateWindow : public QWidget
     void setProtocolTemplate(const AppProtocol::ProtocolTemplate &protocolTemplate);
     void syncTextFieldsFromTemplate(const AppProtocol::ProtocolTemplate &protocolTemplate);
     void applyTextFieldsToTemplate(AppProtocol::ProtocolTemplate *protocolTemplate) const;
+    void applyTo(AppProtocol::ProtocolTemplate &protocolTemplate) const;
     void setConfigurationError(const QString &error);
     void setSampleHex(const QString &hex);
     QString sampleHex() const;
@@ -38,6 +39,7 @@ class ProtocolTemplateWindow : public QWidget
   signals:
     void createPlotRequested();
     void textConfigChanged();
+    void changed();
 
   protected:
     void showEvent(QShowEvent *event) override;
@@ -47,6 +49,9 @@ class ProtocolTemplateWindow : public QWidget
     QWidget *createTextEditorPage(QWidget *parent);
     void updateFormatModeUi();
     void onTextConfigEdited(bool formatSwitched = false);
+    void refreshTimestampFieldOptions(const AppProtocol::ProtocolTemplate &protocolTemplate);
+    void syncTimestampUnitCombo(double unitSeconds);
+    double currentTimestampUnitSeconds() const;
     void addTextFieldRow(const AppProtocol::TextField &field);
     void addDefaultTextField();
     void removeSelectedTextFields();
@@ -82,6 +87,8 @@ class ProtocolTemplateWindow : public QWidget
     FluentQt::TableWidget *m_textFieldsTable = nullptr;
     FluentQt::PushButton *m_textAddFieldButton = nullptr;
     FluentQt::PushButton *m_textRemoveFieldButton = nullptr;
+    FluentQt::ComboBox *m_timestampFieldCombo = nullptr;
+    FluentQt::ComboBox *m_timestampUnitCombo = nullptr;
     QList<FluentQt::PushButton *> m_addFieldButtons;
     ProtocolPayloadEditor *m_payloadEditor = nullptr;
     FluentQt::SingleDirectionScrollArea *m_editorScroll = nullptr;

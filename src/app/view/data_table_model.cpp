@@ -155,6 +155,8 @@ QVariant DataTableModel::data(const QModelIndex &index, int role) const
         return row.record.recordIndex;
     case DirectionKeyRole:
         return row.directionKey;
+    case RawBytesRole:
+        return QVariant::fromValue(row.record.bytes);
     case SearchRole:
         if (!row.searchCached) {
             row.cacheDisplay();

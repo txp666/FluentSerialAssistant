@@ -29,7 +29,7 @@ AI 客户端 ── MCP stdio ── fluentserial-mcp ─┐
 
 所有正常输出和业务错误都是紧凑 JSON。成功退出码为 `0`；命令参数错误为 `2`；GUI/IPC 不可用为 `2`；GUI 返回业务错误为 `4`。
 
-### 查询
+### 查询与增量读取
 
 ```bash
 fluentserial-cli ping
@@ -37,17 +37,22 @@ fluentserial-cli ports
 fluentserial-cli sessions
 fluentserial-cli status
 fluentserial-cli records --direction rx --limit 20
+fluentserial-cli read-since --after 42 --direction rx --limit 200 --max-bytes 65536
 fluentserial-cli protocols
+fluentserial-cli protocol-values
+fluentserial-cli plot-stats
 ```
 
-除端口扫描和会话列表外，命令默认操作 GUI 当前会话。多会话场景可显式指定：
+`status` 返回单调递增的 `firstRecordId` 与 `nextRecordId`，每条记录包含稳定的 `id`。`read-since` 按 `afterRecordId` 游标和字节预算分页读取新增记录，并在缓冲区滚动淘汰导致游标前记录丢失时返回 `droppedBeforeCursor: true`。
+
+除端口扫描、会话列表和虚拟串口故障注入外，命令默认操作 GUI 当前会话。多会话场景可显式指定：
 
 ```bash
 fluentserial-cli status --session session-2
 fluentserial-cli select --session session-2
 ```
 
-### 连接与发送
+### 连接、流控与发送
 
 ```bash
 fluentserial-cli connect \
@@ -60,10 +65,49 @@ fluentserial-cli connect \
 
 fluentserial-cli send-text --text 'read temperature' --encoding utf-8 --line-ending crlf
 fluentserial-cli send-hex --hex '01 03 00 00 00 02 C4 0B'
+fluentserial-cli set-lines --set-dtr true --set-rts false
+fluentserial-cli set-lines --set-dtr false --pulse-ms 100
+fluentserial-cli clear-records
 fluentserial-cli disconnect
 ```
 
-HEX 发送默认逐字节发送输入内容，不会隐式应用 GUI 的“自动追加校验”设置；这保证 AI 调用的结果可预测。
+- `set-lines` 支持直接设置或按 `--pulse-ms` 毫秒脉冲翻转 DTR/RTS 并在脉冲结束后自动恢复原电平（适用于 MCU 复位或进入 Bootloader）。
+- `clear-records` 清空终端、记录与字节计数，同时将 `firstRecordId` 推进到清空前的 `nextRecordId`，确保单调游标永不回退。
+- HEX 发送默认逐字节发送输入内容，不会隐式应用 GUI 的“自动追加校验”设置；这保证 AI 调用的结果可预测。
+
+### 闭环等待、宏执行与虚拟故障注入
+
+```bash
+# 等待文本、HEX、正则或协议解码字段（支持上下界与地址筛选）
+fluentserial-cli wait-for --mode text --pattern 'OK' --wait-timeout 3000
+fluentserial-cli wait-for --mode hex --pattern 'AA 55 01' --after 10 --wait-timeout 2000
+fluentserial-cli wait-for --mode regex --pattern 'TEMP=[0-9]+\.[0-9]+' --wait-timeout 5000
+fluentserial-cli wait-for --mode protocol_field --field temperature --min 20 --max 80 --wait-timeout 5000
+
+# 执行已配置的宏命令序列并获取每步结构化结果
+fluentserial-cli macro-run --loops 1
+
+# 开启虚拟串口对并注入拆包、延时、合包与周期性位翻转故障
+fluentserial-cli virtual-faults --enable-pair true --fragment-max-bytes 4 --delay-ms 10 --corrupt-every-nth 5
+fluentserial-cli virtual-faults --reset
+```
+
+### 异常触发快照与 `.fsacap` 会话录包回放
+
+```bash
+# 布防异常触发器（支持 protocol_error / text / regex / hex / field_range / timeout）
+fluentserial-cli trigger-arm --mode protocol_error --pre-window-ms 3000 --post-window-ms 2000 --snapshot-dir /tmp/snaps
+fluentserial-cli trigger-arm --mode field_range --field temp --min 0 --max 80 --pre-window-ms 5000 --post-window-ms 1000
+fluentserial-cli trigger-arm --disarm
+
+# 查询当前触发器布防状态、命中次数、最新快照路径与历史触发事件
+fluentserial-cli trigger-status
+
+# 导出当前会话为 .fsacap 录包，或加载录包到离线时间轴回放条进行重放与离线重解析
+fluentserial-cli capture-save --path /tmp/session.fsacap
+fluentserial-cli capture-load --path /tmp/session.fsacap
+fluentserial-cli capture-load --path /tmp/session.fsacap --paused
+```
 
 ### 协议与曲线
 
@@ -154,9 +198,21 @@ MCP 服务遵循官方的 [stdio 传输](https://modelcontextprotocol.io/specifi
 | `serial_send_text` | 按指定编码发送文本 |
 | `serial_send_hex` | 发送精确 HEX 字节 |
 | `serial_get_records` | 获取收发记录和协议解析结果 |
+| `serial_read_since` | 按单调记录游标与字节预算增量分页读取记录 |
+| `serial_wait_for` | 异步等待文本、HEX、正则或协议字段（含数值范围）匹配 |
+| `serial_set_lines` | 控制或按毫秒脉冲翻转 DTR/RTS 信号线 |
+| `serial_clear` | 清空记录与计数并保持单调游标不回退 |
 | `protocol_list` | 获取二进制协议模板 |
 | `protocol_select` | 选择并启用协议模板 |
+| `protocol_get_values` | 读取各设备最新协议解码字段值与有效/错误帧计数 |
 | `plot_open` | 打开实时曲线，配置文本/JSON 字段筛选或二进制字段解码 |
+| `plot_get_stats` | 读取各曲线通道统计信息（样本数、最新值、最小/最大/均值与峰峰值） |
+| `macro_run` | 异步执行宏命令序列并返回每步通过/失败报告 |
+| `virtual_set_faults` | 控制内置虚拟串口对及拆包、延时、合包、位翻转故障注入 |
+| `trigger_configure` | 布防或停止异常触发器（协议校验错误、文本、正则、HEX、字段越限、接收超时），自动采集前后窗快照并冻结视图 |
+| `trigger_get_status` | 查询异常触发器的布防状态、配置、命中次数、最新快照路径与事件历史 |
+| `capture_save` | 将当前会话收发记录、串口配置、协议元信息与触发事件导出为 `.fsacap` 录包 |
+| `capture_load` | 加载 `.fsacap` 录包到离线回放时间轴，支持瞬时重放或暂停单步回放及离线重解析 |
 
 工具调用同时返回 MCP `content` 和 `structuredContent`，业务错误通过 `isError: true` 返回，方便模型自行修正参数。
 

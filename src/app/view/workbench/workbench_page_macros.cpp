@@ -1,6 +1,8 @@
 #include "app/core/app_i18n.h"
 #include "app/view/workbench/workbench_page_internal.h"
 
+#include <utility>
+
 using namespace FluentQt;
 using namespace WorkbenchPagePrivate;
 
@@ -520,6 +522,42 @@ void WorkbenchPage::finishMacroSequence(const QString &message, bool passed)
         showSuccess(AppI18n::text("宏命令完成"), summary);
     } else {
         showWarning(AppI18n::text("宏命令结束"), summary);
+    }
+
+    if (!m_macroCompletionCallbacks.isEmpty()) {
+        AppControl::MacroRunReport report;
+        report.ok = true;
+        report.passed = passed && failedCount == 0;
+        report.message = message;
+        report.totalSteps = m_macroResults.size();
+        report.failedSteps = failedCount;
+        report.results.reserve(m_macroResults.size());
+        for (const MacroRunResult &item : m_macroResults) {
+            AppControl::MacroStepReport step;
+            step.loop = item.loop;
+            step.step = item.step;
+            step.name = item.stepName;
+            if (item.status == AppI18n::text("通过")) {
+                step.status = QStringLiteral("passed");
+            } else if (item.status == AppI18n::text("失败")) {
+                step.status = QStringLiteral("failed");
+            } else if (item.status == AppI18n::text("已取消")) {
+                step.status = QStringLiteral("cancelled");
+            } else {
+                step.status = item.status;
+            }
+            step.message = item.message;
+            step.elapsedMs = item.elapsedMs;
+            step.txHex = bytesToHex(item.txBytes);
+            step.rxHex = bytesToHex(item.rxBytes);
+            report.results.append(step);
+        }
+        const auto callbacks = std::exchange(m_macroCompletionCallbacks, {});
+        for (const auto &callback : callbacks) {
+            if (callback) {
+                callback(report);
+            }
+        }
     }
 }
 

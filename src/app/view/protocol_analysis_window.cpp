@@ -4,16 +4,24 @@
 #include "app/core/app_settings.h"
 #include "app/core/font_preferences.h"
 #include "app/core/hex_utils.h"
+#include "app/view/fluent_tooltip_helper.h"
 #include "app/view/muted_text.h"
+#include "app/view/plot_measurement_overlay.h"
 
 #include <FluentQtWidgets/FluentQtWidgets.h>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonDocument>
+#include <QtCore/QMap>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QTextStream>
 #include <QtCore/QTimer>
 #include <QtGui/QHideEvent>
 #include <QtGui/QPixmap>
 #include <QtGui/QResizeEvent>
 #include <QtGui/QShowEvent>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QHeaderView>
 #include <QtWidgets/QSplitter>
@@ -58,6 +66,17 @@ QString channelKey(const QString &templateName, const QString &address, const QS
     return QString::fromUtf8(
         QJsonDocument(QJsonArray{templateName, address, fieldName}).toJson(QJsonDocument::Compact));
 }
+
+QString csvEscape(const QString &value)
+{
+    QString escaped = value;
+    escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    if (escaped.contains(QLatin1Char(',')) || escaped.contains(QLatin1Char('"')) ||
+        escaped.contains(QLatin1Char('\n')) || escaped.contains(QLatin1Char('\r'))) {
+        return QStringLiteral("\"%1\"").arg(escaped);
+    }
+    return escaped;
+}
 } // namespace
 
 ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent, Qt::Window)
@@ -79,21 +98,50 @@ ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent
     auto *toolbar = new QHBoxLayout;
     m_enabledCheck = new CheckBox(AppI18n::text("启用协议解析"), this);
     m_enabledCheck->setObjectName(QStringLiteral("protocolAnalysisEnabled"));
+    m_cursorButton = new ToggleButton(icon(FluentIcon::Pin), AppI18n::text("游标"), this);
+    m_cursorButton->setObjectName(QStringLiteral("protocolAnalysisCursorToggle"));
+    m_cursorButton->setFixedHeight(32);
+    auto *clearCursors = new TransparentToolButton(icon(FluentIcon::ClearSelection), this);
+    clearCursors->setObjectName(QStringLiteral("protocolAnalysisClearCursors"));
+    auto *locateFrameButton = new TransparentToolButton(icon(FluentIcon::SearchMirror), this);
+    locateFrameButton->setObjectName(QStringLiteral("protocolAnalysisLocateFrame"));
     m_pauseButton = new PushButton(icon(FluentIcon::Pause), AppI18n::text("暂停"), this);
     m_pauseButton->setObjectName(QStringLiteral("protocolAnalysisPause"));
+    m_pauseButton->setFixedHeight(32);
     updatePauseButtonMetrics();
     auto *clear = new PushButton(icon(FluentIcon::Broom), AppI18n::text("清空"), this);
     clear->setObjectName(QStringLiteral("protocolAnalysisClear"));
+    clear->setFixedHeight(32);
     auto *reset = new PushButton(icon(FluentIcon::FitPage), AppI18n::text("复位视图"), this);
+    reset->setFixedHeight(32);
+    auto *exportCsvButton = new TransparentToolButton(icon(FluentIcon::SaveAs), this);
+    exportCsvButton->setObjectName(QStringLiteral("protocolAnalysisExportCsv"));
+    auto *exportPngButton = new TransparentToolButton(icon(FluentIcon::Photo), this);
+    exportPngButton->setObjectName(QStringLiteral("protocolAnalysisExportPng"));
+    for (const auto &action :
+         {qMakePair(clearCursors, AppI18n::text("清除游标")), qMakePair(locateFrameButton, AppI18n::text("定位原始帧")),
+          qMakePair(exportCsvButton, AppI18n::text("导出 CSV")),
+          qMakePair(exportPngButton, AppI18n::text("导出 PNG"))}) {
+        action.first->setFixedSize(32, 32);
+        action.first->setIconSize(QSize(16, 16));
+        action.first->setAccessibleName(action.second);
+        AppUi::setFluentToolTip(action.first, action.second);
+    }
     auto *configuration = new ToggleButton(icon(FluentIcon::View), AppI18n::text("数据面板"), this);
     configuration->setObjectName(QStringLiteral("protocolAnalysisConfigurationToggle"));
+    configuration->setFixedHeight(32);
     configuration->setChecked(true);
     toolbar->addWidget(configuration);
     toolbar->addWidget(m_enabledCheck);
     toolbar->addStretch();
+    toolbar->addWidget(m_cursorButton);
+    toolbar->addWidget(clearCursors);
+    toolbar->addWidget(locateFrameButton);
     toolbar->addWidget(m_pauseButton);
     toolbar->addWidget(clear);
     toolbar->addWidget(reset);
+    toolbar->addWidget(exportCsvButton);
+    toolbar->addWidget(exportPngButton);
     root->addLayout(toolbar);
 
     auto *splitter = new QSplitter(Qt::Horizontal, this);
@@ -169,6 +217,8 @@ ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent
     m_refreshRate = m_plot->refreshRate();
     m_plot->setRefreshRate(0);
     m_plot->setUpdatesEnabled(false);
+    m_measurementOverlay = new PlotMeasurementOverlay(m_plot);
+    m_measurementOverlay->setXIsSampleIndex(false);
     m_plotStack->addWidget(m_plot);
     auto *emptyPlot = new SimpleCardWidget(m_plotStack);
     auto *emptyLayout = new QVBoxLayout(emptyPlot);
@@ -195,6 +245,17 @@ ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent
         m_plot->setLegendVisible(!visible);
         m_plot->setValueTagsVisible(!visible);
     });
+    m_measurementLabel = new CaptionLabel(this);
+    m_measurementLabel->setObjectName(QStringLiteral("protocolAnalysisMeasurementLabel"));
+    m_measurementLabel->setWordWrap(true);
+    AppUi::setMutedTextColor(m_measurementLabel);
+    {
+        QFont measurementFont = AppFontPreferences::inputMonospaceFont();
+        measurementFont.setPixelSize(12);
+        m_measurementLabel->setFont(measurementFont);
+    }
+    root->addWidget(m_measurementLabel);
+
     m_status = new CaptionLabel(this);
     m_status->setObjectName(QStringLiteral("protocolAnalysisStatus"));
     m_status->setWordWrap(true);
@@ -204,16 +265,56 @@ ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent
     m_valueTimer->setSingleShot(true);
     m_valueTimer->setInterval(50);
     connect(m_valueTimer, &QTimer::timeout, this, &ProtocolAnalysisWindow::updateValues);
+    connect(m_cursorButton, &ToggleButton::toggled, m_measurementOverlay,
+            &PlotMeasurementOverlay::setCursorModeEnabled);
+    connect(m_measurementOverlay, &PlotMeasurementOverlay::cursorModeChanged, this, [this](bool enabled) {
+        const QSignalBlocker blocker(m_cursorButton);
+        m_cursorButton->setChecked(enabled);
+    });
+    connect(m_measurementOverlay, &PlotMeasurementOverlay::measurementChanged, this,
+            [this]() { m_measurementLabel->setText(m_measurementOverlay->formattedSummaryText()); });
+    connect(clearCursors, &TransparentToolButton::clicked, m_measurementOverlay, &PlotMeasurementOverlay::clearCursors);
+    connect(locateFrameButton, &TransparentToolButton::clicked, this, [this]() {
+        qint64 targetId = -1;
+        if (m_measurementOverlay && m_measurementOverlay->hasCursorA()) {
+            targetId = nearestRecordIdForX(m_measurementOverlay->cursorAX());
+        }
+        if (targetId < 0 && m_measurementOverlay) {
+            const auto markers = m_measurementOverlay->eventMarkers();
+            for (qsizetype index = markers.size() - 1; index >= 0; --index) {
+                if (markers.at(index).recordId >= 0) {
+                    targetId = markers.at(index).recordId;
+                    break;
+                }
+            }
+        }
+        if (targetId < 0) {
+            for (qsizetype index = m_recordTimes.size() - 1; index >= 0; --index) {
+                if (m_recordTimes.at(index).recordId >= 0) {
+                    targetId = m_recordTimes.at(index).recordId;
+                    break;
+                }
+            }
+        }
+        if (targetId >= 0) {
+            emit locateRecordRequested(targetId);
+        }
+    });
+    connect(m_measurementOverlay, &PlotMeasurementOverlay::doubleClickedAtX, this,
+            [this](double dataX, qint64 markerRecordId) {
+                const qint64 targetId = markerRecordId >= 0 ? markerRecordId : nearestRecordIdForX(dataX);
+                if (targetId >= 0) {
+                    emit locateRecordRequested(targetId);
+                }
+            });
+    connect(exportCsvButton, &TransparentToolButton::clicked, this, &ProtocolAnalysisWindow::exportCsv);
+    connect(exportPngButton, &TransparentToolButton::clicked, this, &ProtocolAnalysisWindow::exportImage);
+    m_measurementLabel->setText(m_measurementOverlay->formattedSummaryText());
     connect(m_enabledCheck, &CheckBox::toggled, this, [this](bool enabled) {
         updateActivity();
         emit parsingEnabledChanged(enabled);
     });
-    connect(m_pauseButton, &PushButton::clicked, this, [this]() {
-        m_paused = !m_paused;
-        m_pauseButton->setText(m_paused ? AppI18n::text("继续") : AppI18n::text("暂停"));
-        m_pauseButton->setIcon(icon(m_paused ? FluentIcon::Play : FluentIcon::Pause));
-        updateActivity();
-    });
+    connect(m_pauseButton, &PushButton::clicked, this, [this]() { setPaused(!m_paused); });
     connect(clear, &PushButton::clicked, this, &ProtocolAnalysisWindow::clearData);
     connect(reset, &PushButton::clicked, m_plot, &RealtimePlotWidget::resetView);
     connect(edit, &PushButton::clicked, this, [this]() {
@@ -236,6 +337,7 @@ ProtocolAnalysisWindow::ProtocolAnalysisWindow(QWidget *parent) : QWidget(parent
             setCurveVisible(item->row(), item->checkState() == Qt::Checked);
         }
     });
+    connect(m_valueTable, &TableWidget::itemSelectionChanged, this, &ProtocolAnalysisWindow::syncMeasurementSeries);
     updateStatus();
 }
 
@@ -311,21 +413,54 @@ void ProtocolAnalysisWindow::setParsingEnabled(bool enabled)
     updateActivity();
 }
 
-bool ProtocolAnalysisWindow::isCapturing() const
+void ProtocolAnalysisWindow::setPaused(bool paused)
 {
-    return isVisible() && !isMinimized() && !m_paused && m_enabledCheck->isChecked();
+    if (m_paused == paused) {
+        return;
+    }
+    m_paused = paused;
+    if (m_pauseButton) {
+        m_pauseButton->setText(m_paused ? AppI18n::text("继续") : AppI18n::text("暂停"));
+        m_pauseButton->setIcon(FluentQt::icon(m_paused ? FluentQt::FluentIcon::Play : FluentQt::FluentIcon::Pause));
+    }
+    updateActivity();
 }
+
+bool ProtocolAnalysisWindow::isPaused() const { return m_paused; }
+
+bool ProtocolAnalysisWindow::isCapturing() const { return isVisible() && !m_paused && m_enabledCheck->isChecked(); }
 
 void ProtocolAnalysisWindow::updateActivity()
 {
-    const bool active = isCapturing();
-    m_plot->setRefreshRate(active ? m_refreshRate : 0);
-    m_plot->setUpdatesEnabled(active);
-    if (!active) {
-        m_streamBuffers.clear();
+    const bool capturing = isCapturing();
+    const bool renderUi = capturing && !isMinimized();
+    if (!renderUi) {
+        m_plotRenderingActive = false;
+        if (m_plot->refreshRate() > 0) {
+            m_refreshRate = m_plot->refreshRate();
+        }
+        m_plot->setRefreshRate(0);
+        m_plot->setUpdatesEnabled(false);
         m_valueTimer->stop();
+    } else {
+        const bool becameActive = !m_plotRenderingActive;
+        m_plotRenderingActive = true;
+        m_plot->setRefreshRate(m_refreshRate);
+        m_plot->setUpdatesEnabled(true);
+        if (becameActive) {
+            updateValues();
+            m_plot->update();
+            if (m_measurementOverlay) {
+                m_measurementOverlay->refresh();
+            }
+        }
     }
-    updateValues();
+    if (!capturing) {
+        m_streamBuffers.clear();
+    }
+    if (!renderUi && !isMinimized()) {
+        updateValues();
+    }
 }
 
 void ProtocolAnalysisWindow::showEvent(QShowEvent *event)
@@ -347,6 +482,12 @@ void ProtocolAnalysisWindow::changeEvent(QEvent *event)
         updateActivity();
     } else if (event->type() == QEvent::LanguageChange || event->type() == QEvent::FontChange) {
         updatePauseButtonMetrics();
+        if (m_measurementLabel && m_measurementOverlay) {
+            QFont measurementFont = AppFontPreferences::inputMonospaceFont();
+            measurementFont.setPixelSize(12);
+            m_measurementLabel->setFont(measurementFont);
+            m_measurementLabel->setText(m_measurementOverlay->formattedSummaryText());
+        }
     }
 }
 
@@ -411,6 +552,8 @@ void ProtocolAnalysisWindow::resetStream() { m_streamBuffers.clear(); }
 void ProtocolAnalysisWindow::clearData()
 {
     m_streamBuffers.clear();
+    m_deviceTimeOrigins.clear();
+    m_recordTimes.clear();
     m_plot->clear();
     m_startTime = {};
     m_lastX = 0;
@@ -419,6 +562,11 @@ void ProtocolAnalysisWindow::clearData()
         channel.value = std::numeric_limits<double>::quiet_NaN();
         channel.timestamp = {};
         channel.x = 0;
+    }
+    if (m_measurementOverlay) {
+        m_measurementOverlay->clearCursors();
+        m_measurementOverlay->clearEventMarkers();
+        m_measurementOverlay->refresh();
     }
     updateValues();
 }
@@ -438,6 +586,9 @@ int ProtocolAnalysisWindow::channelFor(const QString &templateName, const QStrin
     const QString source = address.isEmpty() ? templateName : address + QStringLiteral(" · ") + templateName;
     Channel channel;
     channel.key = key;
+    channel.templateName = templateName;
+    channel.address = address;
+    channel.fieldName = fieldName;
     channel.label = source + QStringLiteral(" / ") + fieldName;
     channel.value = std::numeric_limits<double>::quiet_NaN();
     m_channels.append(channel);
@@ -506,10 +657,12 @@ void ProtocolAnalysisWindow::setCurveVisible(int row, bool visible)
     }
     AppSettings settings;
     settings.setValue(QLatin1String(CurveKeysKey), m_curveKeys.values());
+    syncMeasurementSeries();
     updateStatus();
 }
 
-void ProtocolAnalysisWindow::appendRecord(const QDateTime &timestamp, const QByteArray &bytes, bool stream)
+void ProtocolAnalysisWindow::appendRecord(const QDateTime &timestamp, const QByteArray &bytes, bool stream,
+                                          qint64 recordId)
 {
     if (!isCapturing() || bytes.isEmpty()) {
         return;
@@ -519,17 +672,17 @@ void ProtocolAnalysisWindow::appendRecord(const QDateTime &timestamp, const QByt
             continue;
         }
         for (const auto &frame : AppProtocol::takeFrames(m_streamBuffers[item.name], bytes, item, stream)) {
-            appendFrame(timestamp, frame.bytes, item, frame.parsed);
+            appendFrame(timestamp, frame.bytes, item, frame.parsed, recordId);
         }
     }
-    if (!m_valueTimer->isActive()) {
+    if (!isMinimized() && !m_valueTimer->isActive()) {
         m_valueTimer->start();
     }
 }
 
 void ProtocolAnalysisWindow::appendFrame(const QDateTime &timestamp, const QByteArray &frame,
                                          const AppProtocol::ProtocolTemplate &item,
-                                         const AppProtocol::ParseResult &parsed)
+                                         const AppProtocol::ParseResult &parsed, qint64 recordId)
 {
     QString address;
     AppPlot::PlotSample values;
@@ -566,11 +719,44 @@ void ProtocolAnalysisWindow::appendFrame(const QDateTime &timestamp, const QByte
             }
         }
     }
-    if (!m_startTime.isValid()) {
-        m_startTime = timestamp;
+
+    double frameX = 0.0;
+    bool usedDeviceTime = false;
+    const QString tsField = item.timestampField.trimmed();
+    if (!tsField.isEmpty()) {
+        const auto tsIt = std::find_if(values.cbegin(), values.cend(), [&tsField](const AppPlot::PlotValue &v) {
+            return v.name.compare(tsField, Qt::CaseInsensitive) == 0 && std::isfinite(v.value);
+        });
+        if (tsIt != values.cend()) {
+            const double deviceTs = tsIt->value;
+            const double unitSec = (std::isfinite(item.timestampUnitSeconds) && item.timestampUnitSeconds > 0.0)
+                                       ? item.timestampUnitSeconds
+                                       : 0.001;
+            auto &origin = m_deviceTimeOrigins[item.name];
+            if (!origin.initialized || deviceTs < origin.lastRaw) {
+                origin.baseline = deviceTs;
+                origin.initialized = true;
+            }
+            origin.lastRaw = deviceTs;
+            frameX = (deviceTs - origin.baseline) * unitSec;
+            usedDeviceTime = true;
+        }
     }
-    m_lastX = qMax(m_lastX, m_startTime.msecsTo(timestamp) / 1000.0);
+    if (!usedDeviceTime) {
+        if (!m_startTime.isValid()) {
+            m_startTime = timestamp;
+        }
+        frameX = qMax(m_lastX, m_startTime.msecsTo(timestamp) / 1000.0);
+    }
+    m_lastX = frameX;
     ++m_frameCount;
+    if (recordId >= 0) {
+        m_recordTimes.append(RecordTimeEntry{frameX, recordId});
+        constexpr int MaximumRecordTimes = 12000;
+        if (m_recordTimes.size() > MaximumRecordTimes) {
+            m_recordTimes.remove(0, m_recordTimes.size() - MaximumRecordTimes);
+        }
+    }
     // Clear absent fields in shorter frames instead of leaving an older value
     // looking like a measurement from this frame.
     for (const auto &name : names) {
@@ -583,11 +769,31 @@ void ProtocolAnalysisWindow::appendFrame(const QDateTime &timestamp, const QByte
             std::find_if(values.cbegin(), values.cend(), [&name](const auto &v) { return v.name == name; });
         channel.value = value == values.cend() ? std::numeric_limits<double>::quiet_NaN() : value->value;
         channel.timestamp = timestamp;
-        channel.x = m_lastX;
+        channel.x = frameX;
         if (channel.series >= 0) {
             m_plot->appendPoint(channel.series, channel.x, channel.value);
         }
     }
+}
+
+qint64 ProtocolAnalysisWindow::nearestRecordIdForX(double dataX) const
+{
+    if (m_recordTimes.isEmpty() || !std::isfinite(dataX)) {
+        return -1;
+    }
+    qint64 bestId = -1;
+    double bestDist = std::numeric_limits<double>::max();
+    for (const RecordTimeEntry &entry : m_recordTimes) {
+        if (entry.recordId < 0 || !std::isfinite(entry.x)) {
+            continue;
+        }
+        const double dist = std::abs(entry.x - dataX);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestId = entry.recordId;
+        }
+    }
+    return bestId;
 }
 
 void ProtocolAnalysisWindow::updateValues()
@@ -646,3 +852,215 @@ void ProtocolAnalysisWindow::updateStatus()
     }
     m_plotStack->setCurrentWidget(m_plotHint->parentWidget());
 }
+
+void ProtocolAnalysisWindow::syncMeasurementSeries()
+{
+    if (!m_measurementOverlay) {
+        return;
+    }
+    const int row = m_valueTable ? m_valueTable->currentRow() : -1;
+    if (row >= 0 && row < m_channels.size() && m_channels.at(row).series >= 0) {
+        m_measurementOverlay->setActiveSeriesIndex(m_channels.at(row).series);
+    } else {
+        m_measurementOverlay->setActiveSeriesIndex(-1);
+    }
+}
+
+void ProtocolAnalysisWindow::writeCsv(QTextStream &out) const
+{
+    out << QChar(0xFEFF);
+
+    QVector<int> plottedChannels;
+    QVector<QVector<QPointF>> seriesPoints;
+    if (m_plot) {
+        for (int index = 0; index < m_channels.size(); ++index) {
+            const Channel &channel = m_channels.at(index);
+            if (channel.series < 0) {
+                continue;
+            }
+            const QVector<QPointF> pts = m_plot->points(channel.series);
+            if (pts.isEmpty()) {
+                continue;
+            }
+            plottedChannels.append(index);
+            seriesPoints.append(pts);
+        }
+    }
+
+    if (!plottedChannels.isEmpty()) {
+        out << "time_s";
+        for (int channelIndex : plottedChannels) {
+            out << ',' << csvEscape(m_channels.at(channelIndex).label);
+        }
+        out << '\n';
+
+        QMap<double, QVector<QVector<double>>> rowsByTime;
+        const int columnCount = plottedChannels.size();
+        for (int col = 0; col < columnCount; ++col) {
+            for (const QPointF &pt : seriesPoints.at(col)) {
+                if (!std::isfinite(pt.x())) {
+                    continue;
+                }
+                auto &columns = rowsByTime[pt.x()];
+                if (columns.size() < columnCount) {
+                    columns.resize(columnCount);
+                }
+                columns[col].append(pt.y());
+            }
+        }
+
+        for (auto it = rowsByTime.cbegin(); it != rowsByTime.cend(); ++it) {
+            const auto &columns = it.value();
+            qsizetype rowCount = 0;
+            for (const auto &values : columns) {
+                rowCount = qMax(rowCount, values.size());
+            }
+            for (qsizetype row = 0; row < rowCount; ++row) {
+                out << QString::number(it.key(), 'g', 16);
+                for (int col = 0; col < columnCount; ++col) {
+                    out << ',';
+                    if (col < columns.size() && row < columns.at(col).size()) {
+                        const double value = columns.at(col).at(row);
+                        if (std::isfinite(value)) {
+                            out << QString::number(value, 'g', 16);
+                        }
+                    }
+                }
+                out << '\n';
+            }
+        }
+        return;
+    }
+
+    out << "template,address,field,value,time_s,timestamp\n";
+    for (const Channel &channel : m_channels) {
+        out << csvEscape(channel.templateName) << ',' << csvEscape(channel.address) << ','
+            << csvEscape(channel.fieldName) << ',';
+        if (std::isfinite(channel.value)) {
+            out << QString::number(channel.value, 'g', 16);
+        }
+        out << ',';
+        if (channel.timestamp.isValid()) {
+            out << QString::number(channel.x, 'g', 16) << ','
+                << csvEscape(channel.timestamp.toString(Qt::ISODateWithMs));
+        } else {
+            out << ',';
+        }
+        out << '\n';
+    }
+}
+
+void ProtocolAnalysisWindow::exportCsv()
+{
+    if (m_frameCount == 0 && (!m_plot || m_plot->sampleCount() == 0)) {
+        FluentQt::InfoBar::warning(AppI18n::text("暂无解析数据"), AppI18n::text("当前还没有可导出的协议数据"),
+                                   Qt::Horizontal, true, 2200, FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    AppSettings settings;
+    const QString initialFolder =
+        settings.value(QStringLiteral("protocolAnalysis/exportFolder"), QDir::homePath()).toString();
+    const QString initialName =
+        QDir(initialFolder)
+            .filePath(QStringLiteral("protocol_analysis_%1.csv")
+                          .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+    const QString path = QFileDialog::getSaveFileName(this, AppI18n::text("导出协议数据 CSV"), initialName,
+                                                      AppI18n::text("CSV 文件 (*.csv)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+        FluentQt::InfoBar::error(AppI18n::text("导出失败"), file.errorString(), Qt::Horizontal, true, 3500,
+                                 FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    QTextStream out(&file);
+    out.setEncoding(QStringConverter::Utf8);
+    writeCsv(out);
+    out.flush();
+    if (file.error() != QFile::NoError) {
+        FluentQt::InfoBar::error(AppI18n::text("导出失败"), file.errorString(), Qt::Horizontal, true, 3500,
+                                 FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    settings.setValue(QStringLiteral("protocolAnalysis/exportFolder"), QFileInfo(path).absolutePath());
+    FluentQt::InfoBar::success(AppI18n::text("导出完成"), path, Qt::Horizontal, true, 2200,
+                               FluentQt::InfoBarPosition::TopRight, this);
+}
+
+bool ProtocolAnalysisWindow::savePlotImage(const QString &path) const
+{
+    if (!m_plot || path.isEmpty()) {
+        return false;
+    }
+    return m_plot->grab().save(path, "PNG");
+}
+
+void ProtocolAnalysisWindow::addTriggerMarker(const QString &label, qint64 recordId)
+{
+    if (!m_measurementOverlay) {
+        return;
+    }
+    const qint64 resolvedId = recordId >= 0 ? recordId : (m_recordTimes.isEmpty() ? -1 : m_recordTimes.last().recordId);
+    m_measurementOverlay->addEventMarker(m_lastX, label, QColor(), resolvedId);
+}
+
+void ProtocolAnalysisWindow::exportImage()
+{
+    if (!m_plot || m_plot->sampleCount() == 0) {
+        FluentQt::InfoBar::warning(AppI18n::text("暂无波形数据"), AppI18n::text("当前还没有可导出的波形图像"),
+                                   Qt::Horizontal, true, 2200, FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    AppSettings settings;
+    const QString initialFolder =
+        settings.value(QStringLiteral("protocolAnalysis/exportFolder"), QDir::homePath()).toString();
+    const QString initialName =
+        QDir(initialFolder)
+            .filePath(QStringLiteral("protocol_analysis_%1.png")
+                          .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+    QString path = QFileDialog::getSaveFileName(this, AppI18n::text("导出波形图像"), initialName,
+                                                AppI18n::text("PNG 图像 (*.png)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    if (!path.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".png");
+    }
+
+    if (!savePlotImage(path)) {
+        FluentQt::InfoBar::error(AppI18n::text("导出失败"), AppI18n::text("保存图像失败"), Qt::Horizontal, true, 3500,
+                                 FluentQt::InfoBarPosition::TopRight, this);
+        return;
+    }
+
+    settings.setValue(QStringLiteral("protocolAnalysis/exportFolder"), QFileInfo(path).absolutePath());
+    FluentQt::InfoBar::success(AppI18n::text("导出完成"), path, Qt::Horizontal, true, 2200,
+                               FluentQt::InfoBarPosition::TopRight, this);
+}
+
+QVector<ProtocolAnalysisWindow::DecodedValueSnapshot> ProtocolAnalysisWindow::latestValues() const
+{
+    QVector<DecodedValueSnapshot> result;
+    result.reserve(m_channels.size());
+    for (const Channel &channel : m_channels) {
+        DecodedValueSnapshot snapshot;
+        snapshot.templateName = channel.templateName;
+        snapshot.address = channel.address;
+        snapshot.fieldName = channel.fieldName;
+        snapshot.value = channel.value;
+        snapshot.timestamp = channel.timestamp;
+        result.append(snapshot);
+    }
+    return result;
+}
+
+qint64 ProtocolAnalysisWindow::validFrameCount() const { return m_frameCount; }
+
+PlotMeasurementOverlay *ProtocolAnalysisWindow::measurementOverlay() const { return m_measurementOverlay; }

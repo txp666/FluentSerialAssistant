@@ -154,6 +154,112 @@ QWidget *WorkbenchPage::createTerminalSection()
         actionLayout->addWidget(button);
     }
 
+    m_replayBar = new SimpleCardWidget(section);
+    m_replayBar->setObjectName(QStringLiteral("sessionReplayBar"));
+    m_replayBar->setVisible(false);
+    auto *replayLayout = new QHBoxLayout(m_replayBar);
+    replayLayout->setContentsMargins(10, 6, 10, 6);
+    replayLayout->setSpacing(6);
+
+    m_replayFileLabel = new StrongBodyLabel(m_replayBar);
+    m_replayFileLabel->setObjectName(QStringLiteral("sessionReplayFileLabel"));
+    m_replayFileLabel->setFixedHeight(CompactControlHeight);
+    m_replayFileLabel->setMaximumWidth(180);
+    m_replayFileLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+    m_replayPlayButton = new TransparentToolButton(icon(FluentIcon::Play), m_replayBar);
+    m_replayPlayButton->setObjectName(QStringLiteral("sessionReplayPlay"));
+    m_replayPlayButton->setAccessibleName(AppI18n::text("开始回放"));
+    AppUi::setFluentToolTip(m_replayPlayButton, AppI18n::text("开始回放"));
+
+    m_replayStepButton = new PushButton(icon(FluentIcon::ChevronRight), AppI18n::text("单步"), m_replayBar);
+    m_replayStepButton->setObjectName(QStringLiteral("sessionReplayStep"));
+    m_replayStepButton->setFixedHeight(CompactControlHeight);
+
+    m_replayResetButton = new TransparentToolButton(icon(FluentIcon::Sync), m_replayBar);
+    m_replayResetButton->setObjectName(QStringLiteral("sessionReplayReset"));
+    m_replayResetButton->setAccessibleName(AppI18n::text("从头回放"));
+    AppUi::setFluentToolTip(m_replayResetButton, AppI18n::text("从头回放"));
+
+    m_replaySpeedCombo = new ComboBox(m_replayBar);
+    m_replaySpeedCombo->setObjectName(QStringLiteral("sessionReplaySpeed"));
+    m_replaySpeedCombo->setFixedSize(92, CompactControlHeight);
+    m_replaySpeedCombo->addItem(QStringLiteral("0.1×"), QIcon(), 0.1);
+    m_replaySpeedCombo->addItem(QStringLiteral("0.5×"), QIcon(), 0.5);
+    m_replaySpeedCombo->addItem(QStringLiteral("1×"), QIcon(), 1.0);
+    m_replaySpeedCombo->addItem(QStringLiteral("5×"), QIcon(), 5.0);
+    m_replaySpeedCombo->addItem(QStringLiteral("10×"), QIcon(), 10.0);
+    m_replaySpeedCombo->addItem(AppI18n::text("瞬时"), QIcon(), 0.0);
+    m_replaySpeedCombo->setCurrentIndex(2);
+
+    m_replaySlider = new Slider(Qt::Horizontal, m_replayBar);
+    m_replaySlider->setObjectName(QStringLiteral("sessionReplaySlider"));
+    m_replaySlider->setFixedHeight(CompactControlHeight);
+    m_replaySlider->setRange(0, 0);
+
+    m_replayProgressLabel = new CaptionLabel(QStringLiteral("0 / 0 · 0.00s"), m_replayBar);
+    m_replayProgressLabel->setObjectName(QStringLiteral("sessionReplayProgress"));
+    QFont replayMonoFont = AppFontPreferences::inputMonospaceFont();
+    replayMonoFont.setPixelSize(12);
+    m_replayProgressLabel->setFont(replayMonoFont);
+    m_replayProgressLabel->setMinimumWidth(148);
+    m_replayProgressLabel->setFixedHeight(CompactControlHeight);
+    m_replayProgressLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    AppUi::setMutedTextColor(m_replayProgressLabel);
+
+    m_replayReparseButton = new PushButton(icon(FluentIcon::DeveloperTools), AppI18n::text("离线重解析"), m_replayBar);
+    m_replayReparseButton->setObjectName(QStringLiteral("sessionReplayReparse"));
+    m_replayReparseButton->setFixedHeight(CompactControlHeight);
+
+    m_replayCloseButton = new TransparentToolButton(icon(FluentIcon::Close), m_replayBar);
+    m_replayCloseButton->setObjectName(QStringLiteral("sessionReplayClose"));
+    m_replayCloseButton->setAccessibleName(AppI18n::text("退出回放"));
+    AppUi::setFluentToolTip(m_replayCloseButton, AppI18n::text("退出回放"));
+
+    for (ToolButton *button : {m_replayPlayButton, m_replayResetButton, m_replayCloseButton}) {
+        button->setFixedSize(CompactControlHeight, CompactControlHeight);
+        button->setIconSize(QSize(16, 16));
+        const QString style =
+            QStringLiteral("QToolButton#%1 { min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; "
+                           "padding: 0px; }")
+                .arg(button->objectName());
+        FluentStyleSheet::setCustomStyleSheet(button, style, style);
+    }
+
+    replayLayout->addWidget(m_replayFileLabel, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replayPlayButton, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replayStepButton, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replayResetButton, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replaySpeedCombo, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replaySlider, 1, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replayProgressLabel, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replayReparseButton, 0, Qt::AlignVCenter);
+    replayLayout->addWidget(m_replayCloseButton, 0, Qt::AlignVCenter);
+
+    connect(m_replayPlayButton, &ToolButton::clicked, this, [this]() {
+        if (m_replayPlaying) {
+            pauseReplay();
+        } else {
+            startReplay();
+        }
+    });
+    connect(m_replayStepButton, &PushButton::clicked, this, &WorkbenchPage::stepReplay);
+    connect(m_replayResetButton, &ToolButton::clicked, this, [this]() { seekReplay(0); });
+    connect(m_replaySpeedCombo, &ComboBox::currentIndexChanged, this, [this](int) {
+        if (m_replayPlaying) {
+            if (m_replaySpeedCombo->currentData().toDouble() <= 0.0) {
+                seekReplay(m_replayRecordEntryIndices.size());
+            } else {
+                scheduleNextReplayTick();
+            }
+        }
+    });
+    connect(m_replaySlider, &QSlider::valueChanged, this, [this](int value) { seekReplay(value); });
+    connect(m_replayReparseButton, &PushButton::clicked, this, &WorkbenchPage::reparseLoadedCapture);
+    connect(m_replayCloseButton, &ToolButton::clicked, this, &WorkbenchPage::closeReplay);
+
+    root->addWidget(m_replayBar);
+
     m_terminalView = new TextBrowser(section);
     if (m_terminalView->scrollDelegate()) {
         m_terminalView->scrollDelegate()->setSmoothMode(SmoothMode::NoSmooth);

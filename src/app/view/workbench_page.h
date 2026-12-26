@@ -1,11 +1,13 @@
 #pragma once
 
 #include "app/control/session_control.h"
+#include "app/core/anomaly_trigger.h"
 #include "app/core/ansi_text_processor.h"
 #include "app/core/async_file_writer.h"
 #include "app/core/checksum_utils.h"
 #include "app/core/modbus_utils.h"
 #include "app/core/protocol_template.h"
+#include "app/core/session_capture.h"
 #include "app/core/terminal_color_rules.h"
 #include "app/core/text_encoding.h"
 #include "app/serial/serial_controller.h"
@@ -69,9 +71,25 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void controlDisconnect() override;
     bool controlSendBytes(const QByteArray &data, const QString &source, QString *error) override;
     QList<AppControl::RecordSnapshot> controlRecords(int limit, const QString &direction) const override;
+    AppControl::ReadSinceResult controlReadSince(qint64 afterRecordId, int limit, qint64 maxBytes,
+                                                 const QString &direction) const override;
+    void controlWaitFor(const AppControl::WaitForRequest &request,
+                        std::function<void(const AppControl::WaitForResult &)> callback) override;
     QList<AppControl::ProtocolSnapshot> controlProtocols() const override;
     bool controlSelectProtocol(const QString &name, bool enabled, QString *error) override;
+    AppControl::ProtocolValuesSnapshot controlProtocolValues(const QString &templateName,
+                                                             QString *error) const override;
     bool controlShowPlot(const AppPlot::ParserConfig &config, bool clear, QString *error) override;
+    QVector<AppControl::PlotChannelStats> controlPlotStats() const override;
+    void controlSetLines(std::optional<bool> dtr, std::optional<bool> rts, int pulseMs,
+                         std::function<void(bool ok, const QString &error)> callback) override;
+    AppControl::ClearResult controlClearRecords() override;
+    void controlRunMacro(int loops, std::function<void(const AppControl::MacroRunReport &)> callback) override;
+    bool controlConfigureTrigger(bool armed, const AppTrigger::Config &config, const QString &snapshotDir,
+                                 QString *error) override;
+    AppControl::TriggerStatusSnapshot controlTriggerStatus() const override;
+    AppControl::CaptureSaveResult controlSaveCapture(const QString &path) const override;
+    AppControl::CaptureLoadResult controlLoadCapture(const QString &path, bool instantReplay) override;
 
   public slots:
     void setTerminalFontFamily(const QString &family);
@@ -100,6 +118,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     QWidget *createScriptSection();
     QWidget *createAutoReplySection();
     QWidget *createFileSendSection();
+    QWidget *createTriggerSection();
+    QWidget *createSessionCaptureSection();
     QWidget *createTerminalSection();
     QWidget *createSendSection();
     QWidget *createCheckRow(const QStringList &labels, const QList<FluentQt::CheckBox **> &targets, QWidget *parent);
@@ -232,12 +252,15 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void updatePacketTable(int selectedRow = -1);
     void updatePacketActionState();
     QList<int> selectedPacketRows() const;
+    void previewPacket(int row);
     void applyPacket(int row);
     void saveCurrentPacket();
     void removeSelectedPacket();
     void moveSelectedPacket(int direction);
     void sendSelectedPacket();
     void sendSelectedPackets();
+    void sendNextPendingBatchPacket();
+    void cancelPendingBatchPackets();
     void sendPacket(int row);
     bool sendPacketPayload(const SendPacket &packet);
     void importSendPackets();
@@ -329,7 +352,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void flushPendingProtocolStatus();
     QString protocolParseSourceLabel(const QByteArray &data, bool receivedAsStream = false);
     void appendRecord(RecordDirection direction, const QByteArray &data, bool updateStats = true,
-                      const QString &sourceLabel = QString(), bool receivedAsStream = false);
+                      const QString &sourceLabel = QString(), bool receivedAsStream = false,
+                      const QDateTime &overrideTimestamp = QDateTime());
     void trimRecords();
     void clearTerminal();
     void renderTerminal(bool navigateToMatch = false);
@@ -393,12 +417,14 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void clearScriptLog();
     void finishScriptRun(bool ok, const QString &message);
     bool sendScriptPayload(const QString &payloadText, const QString &mode, const QString &lineEndingKey,
-                           QString *error);
+                           QString *error, qint64 *txRecordId = nullptr);
     QString scriptReceivedTextSnapshot() const;
     QString scriptReceivedHexSnapshot() const;
     QString scriptLastRxTextSnapshot() const;
     QString scriptLastRxHexSnapshot() const;
     QVariantList scriptRecordSnapshot() const;
+    QVariantList scriptRecordsSinceSnapshot(qint64 afterRecordId) const;
+    qint64 scriptNextRecordId() const;
     void updateAutoReplyTable(int selectedRow = -1);
     void updateAutoReplyActionState();
     void startNewAutoReplyRule();
@@ -440,7 +466,8 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     void showQuickPlotWindow();
     QuickPlotWindow *createQuickPlotWindow(const AppPlot::ParserConfig &config,
                                            const AppProtocol::ProtocolTemplate *protocolTemplate = nullptr);
-    void appendQuickPlotRecord(const SessionRecord &record);
+    void appendQuickPlotRecord(const SessionRecord &record, qint64 recordId = -1);
+    void locateRecordFromPlot(qint64 recordId);
     void showDataTableWindow();
     void refreshDataTableWindow();
     void flushDataTableWindow();
@@ -457,9 +484,52 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     bool rejectIfFileSendActive(const QString &title = QString(), QString *error = nullptr);
     void scheduleReconnect();
     void attemptReconnect();
+    void cancelReconnect();
+    void updateReconnectBar(const QString &lastError = QString());
+    void applyOnlineBaudRate();
+    void pollHotplugPorts();
+    void updatePinStatusLabel();
+    void syncPinStatusTimer();
+    void triggerResetPulse();
+    void triggerBreakPulse();
     void onConnectClicked();
     void onLoopChanged(bool checked);
     void setControlsEnabledForConnection(bool connected);
+    void setupCaptureAndTriggerRuntime();
+    void updateTriggerUi();
+    void updateTriggerStatusUi();
+    AppTrigger::Config currentTriggerConfigFromUi() const;
+    void applyTriggerConfigToUi(const AppTrigger::Config &config);
+    bool armAnomalyTrigger(const AppTrigger::Config &config, QString *error = nullptr);
+    void disarmAnomalyTrigger();
+    void evaluateTriggerOnRecord(qint64 recordId, const SessionRecord &record);
+    void handleTriggerIdleTimeout();
+    void onTriggerMatched(qint64 recordId, const QDateTime &timestamp, const QString &reason);
+    void finalizeTriggerCapture();
+    void locateLastTriggerRecord();
+    void replayLastTriggerSnapshot();
+    AppCapture::CaptureHeader buildCaptureHeader() const;
+    AppCapture::CaptureEntry recordToCaptureEntry(const SessionRecord &record, const QDateTime &baseTime) const;
+    void startSessionCapture();
+    void stopSessionCapture();
+    void recordCaptureLifecycleEvent(const QString &eventType, const QString &detail);
+    void recordCaptureTriggerEvent(const QString &detail, const QDateTime &timestamp);
+    void exportCurrentSessionCapture();
+    bool saveCurrentSessionCaptureToPath(const QString &path, int *recordCountOut = nullptr,
+                                         qint64 *bytesWrittenOut = nullptr, QString *error = nullptr) const;
+    void browseAndLoadCaptureFile();
+    bool loadCaptureFile(const QString &path, QString *error = nullptr, bool instantReplay = false);
+    void startReplay();
+    void pauseReplay();
+    void stepReplay();
+    void seekReplay(int targetRecords);
+    void reparseLoadedCapture();
+    void closeReplay();
+    void scheduleNextReplayTick();
+    void feedReplayEntry(const AppCapture::CaptureEntry &entry);
+    void updateReplayUi();
+    void updateSessionCaptureUi();
+    void clearSessionForReplay();
     int maxRecordCount() const;
     static int savedMaxRecordCount();
     static qint64 savedMaxRecordBytes();
@@ -483,8 +553,13 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     QList<qint64> m_pendingRecordIndexes;
     QList<SendHistoryItem> m_sendHistory;
     QList<SendPacket> m_sendPackets;
+    QList<SendPacket> m_pendingBatchPackets;
+    int m_batchPacketDelayMs = 0;
+    int m_batchPacketSentCount = 0;
+    int m_batchPacketSkippedCount = 0;
     QList<MacroStep> m_macroSteps;
     QList<MacroRunResult> m_macroResults;
+    QList<std::function<void(const AppControl::MacroRunReport &)>> m_macroCompletionCallbacks;
     QList<AutoReplyRule> m_autoReplyRules;
     QList<AppProtocol::ProtocolTemplate> m_protocolTemplates;
     QList<TerminalSearchMatch> m_terminalSearchMatches;
@@ -527,7 +602,11 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     QTimer m_dataTableTimer;
     QTimer m_loopTimer;
     QTimer m_reconnectTimer;
+    QTimer m_portHotplugTimer;
+    QTimer m_pinStatusTimer;
+    QTimer m_packetBatchTimer;
     QTimer m_statsTimer;
+    QString m_lastReconnectError;
     QTimer m_fileSendTimer;
     QTimer m_macroTimer;
     QTimer m_rxFrameIdleTimer;
@@ -536,6 +615,30 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     ScriptRunner *m_scriptRunner = nullptr;
     AsyncFileWriter m_receiveCaptureWriter;
     AsyncFileWriter m_autoLogWriter;
+    AsyncFileWriter m_sessionCaptureWriter;
+    QDateTime m_sessionCaptureStartTime;
+    QString m_sessionCaptureFilePath;
+    int m_sessionCaptureRecordCount = 0;
+    AppCapture::CaptureDocument m_replayDoc;
+    QString m_replayFilePath;
+    QVector<int> m_replayRecordEntryIndices;
+    int m_replayEntryCursor = 0;
+    int m_replayRecordCursor = 0;
+    bool m_replayLoaded = false;
+    bool m_replayPlaying = false;
+    bool m_replayingCapture = false;
+    QTimer m_replayTimer;
+    bool m_triggerArmed = false;
+    bool m_triggerPostPending = false;
+    AppTrigger::Config m_triggerConfig;
+    QString m_triggerSnapshotDir;
+    QDateTime m_pendingTriggerTimestamp;
+    qint64 m_pendingTriggerRecordId = -1;
+    QString m_pendingTriggerReason;
+    int m_nextTriggerEventId = 1;
+    QVector<AppTrigger::TriggerEvent> m_triggerEvents;
+    QTimer m_triggerPostTimer;
+    QTimer m_triggerIdleTimer;
     QFile m_fileSendFile;
     bool m_fileSendWaitingForDrain = false;
     bool m_modbusSessionActive = false;
@@ -630,6 +733,14 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     ProtocolPayloadEditor *m_protocolPayloadEditor = nullptr;
     ProtocolAnalysisWindow *m_protocolAnalysisWindow = nullptr;
     FluentQt::PrimaryPushButton *m_connectButton = nullptr;
+    QWidget *m_reconnectBar = nullptr;
+    FluentQt::CaptionLabel *m_reconnectStatusLabel = nullptr;
+    FluentQt::PushButton *m_cancelReconnectButton = nullptr;
+    FluentQt::TransparentPushButton *m_signalPanelToggle = nullptr;
+    QWidget *m_signalPanel = nullptr;
+    FluentQt::CaptionLabel *m_pinStatusLabel = nullptr;
+    FluentQt::PushButton *m_resetPulseButton = nullptr;
+    FluentQt::PushButton *m_sendBreakButton = nullptr;
     FluentQt::PrimaryPushButton *m_sendButton = nullptr;
     FluentQt::TransparentToolButton *m_receiveModeButton = nullptr;
     FluentQt::PushButton *m_sendModeButton = nullptr;
@@ -712,6 +823,7 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     FluentQt::LineEdit *m_modbusAddressEdit = nullptr;
     FluentQt::LineEdit *m_modbusQuantityEdit = nullptr;
     FluentQt::LineEdit *m_loopIntervalEdit = nullptr;
+    FluentQt::LineEdit *m_packetBatchDelayEdit = nullptr;
     FluentQt::LineEdit *m_checksumSkipLeadingEdit = nullptr;
     FluentQt::LineEdit *m_checksumSkipTrailingEdit = nullptr;
     FluentQt::LineEdit *m_macroTimeoutEdit = nullptr;
@@ -740,5 +852,38 @@ class WorkbenchPage : public AppPage, public AppControl::SessionControl
     FluentQt::StrongBodyLabel *m_txCounterLabel = nullptr;
     FluentQt::StrongBodyLabel *m_rxRateLabel = nullptr;
     FluentQt::StrongBodyLabel *m_txRateLabel = nullptr;
+    FluentQt::ComboBox *m_triggerModeCombo = nullptr;
+    QWidget *m_triggerPatternRow = nullptr;
+    FluentQt::LineEdit *m_triggerPatternEdit = nullptr;
+    QWidget *m_triggerFieldRow = nullptr;
+    FluentQt::LineEdit *m_triggerFieldEdit = nullptr;
+    QWidget *m_triggerRangeRow = nullptr;
+    FluentQt::LineEdit *m_triggerMinEdit = nullptr;
+    FluentQt::LineEdit *m_triggerMaxEdit = nullptr;
+    QWidget *m_triggerTimeoutRow = nullptr;
+    FluentQt::LineEdit *m_triggerIdleTimeoutEdit = nullptr;
+    FluentQt::LineEdit *m_triggerPreWindowEdit = nullptr;
+    FluentQt::LineEdit *m_triggerPostWindowEdit = nullptr;
+    FluentQt::CheckBox *m_triggerAutoFreezeCheck = nullptr;
+    FluentQt::CheckBox *m_triggerAutoSaveCheck = nullptr;
+    FluentQt::CheckBox *m_triggerSingleShotCheck = nullptr;
+    FluentQt::PrimaryPushButton *m_triggerArmButton = nullptr;
+    FluentQt::PushButton *m_triggerLocateButton = nullptr;
+    FluentQt::PushButton *m_triggerReplayButton = nullptr;
+    FluentQt::CaptionLabel *m_triggerStatusLabel = nullptr;
+    FluentQt::PrimaryPushButton *m_captureRecordButton = nullptr;
+    FluentQt::PushButton *m_captureExportButton = nullptr;
+    FluentQt::PushButton *m_captureOpenButton = nullptr;
+    FluentQt::CaptionLabel *m_captureStatusLabel = nullptr;
+    FluentQt::SimpleCardWidget *m_replayBar = nullptr;
+    FluentQt::StrongBodyLabel *m_replayFileLabel = nullptr;
+    FluentQt::TransparentToolButton *m_replayPlayButton = nullptr;
+    FluentQt::PushButton *m_replayStepButton = nullptr;
+    FluentQt::TransparentToolButton *m_replayResetButton = nullptr;
+    FluentQt::ComboBox *m_replaySpeedCombo = nullptr;
+    FluentQt::Slider *m_replaySlider = nullptr;
+    FluentQt::CaptionLabel *m_replayProgressLabel = nullptr;
+    FluentQt::PushButton *m_replayReparseButton = nullptr;
+    FluentQt::TransparentToolButton *m_replayCloseButton = nullptr;
     QString m_scriptFilePath;
 };

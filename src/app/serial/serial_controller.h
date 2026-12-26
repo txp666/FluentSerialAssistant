@@ -51,6 +51,9 @@ class SerialController : public QObject
     bool writeData(const QByteArray &data, QString *error = nullptr);
     // Bytes accepted by writeData() that the port has not yet handed to the device.
     qint64 bytesToWrite() const;
+    bool setBaudRate(qint32 baudRate, QString *error = nullptr);
+    QSerialPort::PinoutSignals pinoutSignals() const;
+    bool sendBreakPulse(int durationMs = 100, QString *error = nullptr);
     bool setRequestToSend(bool enabled);
     bool setDataTerminalReady(bool enabled);
 
@@ -64,7 +67,7 @@ class SerialController : public QObject
   private:
     bool flushPendingWrites(QString *error = nullptr);
 
-    QSerialPort m_port;
+    mutable QSerialPort m_port;
     QByteArray m_pendingTxBytes;
     QString m_virtualPortName;
     QString m_virtualError;

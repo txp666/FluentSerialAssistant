@@ -1,5 +1,6 @@
 #include "app/view/workbench/workbench_page_internal.h"
 
+#include "app/view/data_table_window.h"
 #include "app/view/plot_parser_dialog.h"
 #include "app/view/protocol_template_window.h"
 #include "app/view/quick_plot_window.h"
@@ -54,6 +55,7 @@ QuickPlotWindow *WorkbenchPage::createQuickPlotWindow(const AppPlot::ParserConfi
     m_quickPlotWindows.append(plotWindow);
     m_quickPlotWindow = plotWindow;
     connect(plotWindow, &QuickPlotWindow::editTemplateRequested, this, &WorkbenchPage::editProtocolTemplate);
+    connect(plotWindow, &QuickPlotWindow::locateRecordRequested, this, &WorkbenchPage::locateRecordFromPlot);
     connect(plotWindow, &QObject::destroyed, this, [this, plotWindow]() {
         m_quickPlotWindows.removeAll(plotWindow);
         if (m_quickPlotWindow == plotWindow) {
@@ -66,7 +68,7 @@ QuickPlotWindow *WorkbenchPage::createQuickPlotWindow(const AppPlot::ParserConfi
     return plotWindow;
 }
 
-void WorkbenchPage::appendQuickPlotRecord(const SessionRecord &record)
+void WorkbenchPage::appendQuickPlotRecord(const SessionRecord &record, qint64 recordId)
 {
     if (record.direction != RecordDirection::Rx) {
         return;
@@ -75,6 +77,19 @@ void WorkbenchPage::appendQuickPlotRecord(const SessionRecord &record)
         if (!plotWindow->isPlottingActive() || plotWindow->isPaused()) {
             continue;
         }
-        plotWindow->appendRecord(record.timestamp, record.terminalText, record.bytes, record.receivedAsStream);
+        plotWindow->appendRecord(record.timestamp, record.terminalText, record.bytes, record.receivedAsStream,
+                                 recordId);
+    }
+}
+
+void WorkbenchPage::locateRecordFromPlot(qint64 recordId)
+{
+    if (recordId < 0) {
+        return;
+    }
+    locateRecordInTerminal(recordId);
+    if (m_dataTableWindow && m_dataTableWindow->isVisible()) {
+        flushDataTableWindow();
+        m_dataTableWindow->selectRecordById(recordId);
     }
 }

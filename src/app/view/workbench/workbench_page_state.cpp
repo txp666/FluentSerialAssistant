@@ -13,6 +13,8 @@ void WorkbenchPage::setupSerialSignals()
         ++m_connectionGeneration;
         m_autoReplyBuffer.clear();
         m_reconnectTimer.stop();
+        m_portHotplugTimer.stop();
+        updateReconnectBar();
         m_manualDisconnect = false;
         m_modbusSessionActive = false;
         m_rxFrameBuffer.clear();
@@ -35,10 +37,12 @@ void WorkbenchPage::setupSerialSignals()
     connect(&m_serial, &SerialController::closed, this, [this]() {
         ++m_connectionGeneration;
         m_autoReplyBuffer.clear();
+        cancelPendingBatchPackets();
         m_modbusSessionActive = false;
         if (VirtualSerialPair::isVirtualPort(m_lastConfig.portName) && !VirtualSerialPair::instance()->isEnabled()) {
             m_manualDisconnect = true;
             m_reconnectTimer.stop();
+            updateReconnectBar();
             stopScript();
         }
         flushRxFrameBuffer();
@@ -51,6 +55,7 @@ void WorkbenchPage::setupSerialSignals()
             updateFileProgress();
         }
         m_statsTimer.stop();
+        m_portHotplugTimer.start();
         closeAutoLog();
         closeReceiveCapture();
         updateConnectionUi(false);
@@ -60,6 +65,7 @@ void WorkbenchPage::setupSerialSignals()
             emit sessionSummaryChanged();
             return;
         }
+        updateReconnectBar();
         emit sessionSummaryChanged();
         showInfo(AppI18n::text("连接已关闭"), AppI18n::text("串口已断开"));
     });
@@ -85,6 +91,7 @@ void WorkbenchPage::setupSerialSignals()
             m_manualDisconnect = true;
             reconnectStopped = m_reconnectTimer.isActive();
             m_reconnectTimer.stop();
+            updateReconnectBar();
         }
         refreshPorts();
         if (reconnectStopped) {
@@ -220,6 +227,26 @@ void WorkbenchPage::refreshPorts()
             m_portCombo->setCurrentIndex(openIndex);
             finishRefresh();
             return;
+        }
+
+        if (!m_missingPortName.isEmpty()) {
+            const int reattached = findMatchingPortIndex(m_missingPortName, m_savedPortVendorId, m_savedPortProductId,
+                                                         m_savedPortSerialNumber);
+            if (reattached >= 0) {
+                m_missingPortName.clear();
+                const SerialPortDescriptor &descriptor = m_ports.at(reattached);
+                if (descriptor.hasVendorIdentifier && descriptor.hasProductIdentifier) {
+                    m_savedPortVendorId = static_cast<int>(descriptor.vendorIdentifier);
+                    m_savedPortProductId = static_cast<int>(descriptor.productIdentifier);
+                } else {
+                    m_savedPortVendorId = -1;
+                    m_savedPortProductId = -1;
+                }
+                m_savedPortSerialNumber = descriptor.serialNumber;
+                m_portCombo->setCurrentIndex(reattached);
+                finishRefresh();
+                return;
+            }
         }
 
         if (!targetPort.isEmpty()) {
@@ -361,7 +388,10 @@ void WorkbenchPage::restoreSettings()
         }
     }
     updatePortComboToolTip();
-    m_baudCombo->setCurrentText(baudRate);
+    {
+        const QSignalBlocker baudBlocker(m_baudCombo);
+        m_baudCombo->setCurrentText(baudRate);
+    }
     m_dataBitsCombo->setCurrentText(dataBits);
     const int parityIndex = m_parityCombo->findData(parity);
     if (parityIndex >= 0) {
@@ -442,6 +472,8 @@ void WorkbenchPage::restoreSettings()
     if (packetEolIndex >= 0) {
         m_packetLineEndingCombo->setCurrentIndex(packetEolIndex);
     }
+    setNumberEditValue(m_packetBatchDelayEdit, settings.value(QStringLiteral("send/packetBatchDelayMs"), 0).toInt(), 0,
+                       60000);
     const int modbusFunctionIndex = m_modbusFunctionCombo->findData(AppModbus::normalizedFunctionKey(modbusFunction));
     if (modbusFunctionIndex >= 0) {
         m_modbusFunctionCombo->setCurrentIndex(modbusFunctionIndex);
@@ -523,6 +555,7 @@ void WorkbenchPage::saveSettings() const
     settings.setValue(QStringLiteral("send/currentPacketMode"), m_packetModeCombo->currentData().toString());
     settings.setValue(QStringLiteral("send/currentPacketLineEnding"),
                       m_packetLineEndingCombo->currentData().toString());
+    settings.setValue(QStringLiteral("send/packetBatchDelayMs"), numberEditValue(m_packetBatchDelayEdit, 0, 0, 60000));
     settings.setValue(QStringLiteral("modbus/function"), m_modbusFunctionCombo->currentData().toString());
     settings.setValue(QStringLiteral("modbus/slave"), numberEditValue(m_modbusSlaveEdit, 1, 1, 247));
     settings.setValue(QStringLiteral("modbus/address"), numberEditValue(m_modbusAddressEdit, 0, 0, 65535));
@@ -561,7 +594,10 @@ void WorkbenchPage::copySessionConfigFrom(const WorkbenchPage &source)
         selectOfflinePortPlaceholder(m_missingPortName);
     }
     updatePortComboToolTip();
-    m_baudCombo->setCurrentText(source.m_baudCombo->currentText());
+    {
+        const QSignalBlocker baudBlocker(m_baudCombo);
+        m_baudCombo->setCurrentText(source.m_baudCombo->currentText());
+    }
     m_dataBitsCombo->setCurrentText(source.m_dataBitsCombo->currentText());
     const int parityIndex = m_parityCombo->findData(source.m_parityCombo->currentData());
     if (parityIndex >= 0) {
@@ -667,6 +703,7 @@ void WorkbenchPage::copySessionConfigFrom(const WorkbenchPage &source)
         m_packetLineEndingCombo->setCurrentIndex(packetLineEndingIndex);
     }
     m_packetEnabledCheck->setChecked(source.m_packetEnabledCheck->isChecked());
+    setNumberEditValue(m_packetBatchDelayEdit, numberEditValue(source.m_packetBatchDelayEdit, 0, 0, 60000), 0, 60000);
     updatePacketTable();
 
     const int modbusFunctionIndex = m_modbusFunctionCombo->findData(source.m_modbusFunctionCombo->currentData());

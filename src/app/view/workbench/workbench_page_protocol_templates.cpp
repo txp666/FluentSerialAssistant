@@ -1,3 +1,4 @@
+#include "app/view/data_table_window.h"
 #include "app/view/protocol_analysis_window.h"
 #include "app/view/protocol_payload_editor.h"
 #include "app/view/protocol_template_window.h"
@@ -145,6 +146,10 @@ void WorkbenchPage::loadProtocolTemplates(bool restoreSavedSelection)
         if (m_protocolAnalysisWindow) {
             m_protocolAnalysisWindow->setProtocolTemplates(m_protocolTemplates);
         }
+        if (m_dataTableWindow && m_dataTableWindow->isVisible()) {
+            m_dataTableWindow->setProtocolTemplates(m_protocolTemplates, selectedProtocolTemplate().name,
+                                                    m_protocolEnabledCheck && m_protocolEnabledCheck->isChecked());
+        }
         return;
     }
 
@@ -183,6 +188,10 @@ void WorkbenchPage::saveProtocolTemplates() const
     }
     if (m_protocolAnalysisWindow) {
         m_protocolAnalysisWindow->setProtocolTemplates(m_protocolTemplates);
+    }
+    if (m_dataTableWindow && m_dataTableWindow->isVisible()) {
+        m_dataTableWindow->setProtocolTemplates(m_protocolTemplates, selectedProtocolTemplate().name,
+                                                m_protocolEnabledCheck && m_protocolEnabledCheck->isChecked());
     }
     publishSharedList(SharedList::ProtocolTemplates);
 }
@@ -291,6 +300,8 @@ void WorkbenchPage::showProtocolAnalysisWindow()
                 &CheckBox::setChecked);
         connect(m_protocolAnalysisWindow, &ProtocolAnalysisWindow::editTemplateRequested, this,
                 &WorkbenchPage::editProtocolTemplate);
+        connect(m_protocolAnalysisWindow, &ProtocolAnalysisWindow::locateRecordRequested, this,
+                &WorkbenchPage::locateRecordFromPlot);
     }
     m_protocolAnalysisWindow->setProtocolTemplates(m_protocolTemplates, selectedProtocolTemplate().name);
     m_protocolAnalysisWindow->setParsingEnabled(m_protocolEnabledCheck->isChecked());
@@ -398,7 +409,7 @@ AppProtocol::ProtocolTemplate WorkbenchPage::currentProtocolTemplateFromUi() con
         m_protocolPayloadEditor->applyTo(item);
     }
     if (m_protocolTemplateWindow) {
-        m_protocolTemplateWindow->applyTextFieldsToTemplate(&item);
+        m_protocolTemplateWindow->applyTo(item);
     }
     return item;
 }
@@ -429,6 +440,9 @@ void WorkbenchPage::applyProtocolTemplate(int index)
     }
     if (m_protocolAnalysisWindow && m_protocolEnabledCheck->isChecked()) {
         m_protocolAnalysisWindow->setProtocolTemplates(m_protocolTemplates, item.name);
+    }
+    if (m_replayLoaded && m_replayRecordCursor > 0) {
+        reparseLoadedCapture();
     }
 }
 
@@ -521,6 +535,9 @@ void WorkbenchPage::saveCurrentProtocolTemplate()
     saveProtocolTemplates();
     if (m_protocolAnalysisWindow && m_protocolEnabledCheck->isChecked()) {
         m_protocolAnalysisWindow->setProtocolTemplates(m_protocolTemplates, item.name);
+    }
+    if (m_replayLoaded && m_replayRecordCursor > 0) {
+        reparseLoadedCapture();
     }
     showSuccess(AppI18n::text("已保存协议模板"), item.name);
 }

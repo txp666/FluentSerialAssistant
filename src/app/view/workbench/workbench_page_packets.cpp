@@ -118,7 +118,7 @@ void WorkbenchPage::updatePacketActionState()
     }
 }
 
-void WorkbenchPage::applyPacket(int row)
+void WorkbenchPage::previewPacket(int row)
 {
     if (row < 0 || row >= m_sendPackets.size()) {
         return;
@@ -144,7 +144,16 @@ void WorkbenchPage::applyPacket(int row)
     if (packetLineEndingIndex >= 0) {
         m_packetLineEndingCombo->setCurrentIndex(packetLineEndingIndex);
     }
+}
 
+void WorkbenchPage::applyPacket(int row)
+{
+    if (row < 0 || row >= m_sendPackets.size()) {
+        return;
+    }
+
+    previewPacket(row);
+    const SendPacket packet = m_sendPackets.at(row);
     m_hexSendCheck->setChecked(packet.mode == QStringLiteral("hex"));
     const int lineEndingIndex = m_lineEndingCombo->findData(packet.lineEnding);
     if (lineEndingIndex >= 0) {
@@ -194,14 +203,16 @@ void WorkbenchPage::saveCurrentPacket()
         m_sendPackets[targetRow] = packet;
     } else {
         if (m_sendPackets.size() >= MaxSendPacketItems) {
-            m_sendPackets.removeLast();
+            showWarning(AppI18n::text("常用包数量已满"),
+                        AppI18n::text("最多保存 %1 条常用包，请先删除或导出旧条目").arg(MaxSendPacketItems));
+            return;
         }
         m_sendPackets.append(packet);
         targetRow = m_sendPackets.size() - 1;
     }
 
     updatePacketTable(targetRow);
-    applyPacket(targetRow);
+    previewPacket(targetRow);
     saveSendPackets();
     showSuccess(AppI18n::text("已保存常用包"), packet.name);
 }
@@ -246,6 +257,15 @@ void WorkbenchPage::moveSelectedPacket(int direction)
 
 void WorkbenchPage::sendSelectedPacket() { sendPacket(m_packetList ? m_packetList->currentRow() : -1); }
 
+void WorkbenchPage::cancelPendingBatchPackets()
+{
+    m_packetBatchTimer.stop();
+    m_pendingBatchPackets.clear();
+    m_batchPacketDelayMs = 0;
+    m_batchPacketSentCount = 0;
+    m_batchPacketSkippedCount = 0;
+}
+
 void WorkbenchPage::sendSelectedPackets()
 {
     if (!m_serial.isOpen()) {
@@ -262,7 +282,8 @@ void WorkbenchPage::sendSelectedPackets()
         return;
     }
 
-    int sent = 0;
+    QList<SendPacket> enabledPackets;
+    enabledPackets.reserve(rows.size());
     int skipped = 0;
     for (const int row : rows) {
         if (row < 0 || row >= m_sendPackets.size()) {
@@ -273,21 +294,71 @@ void WorkbenchPage::sendSelectedPackets()
             ++skipped;
             continue;
         }
-        if (!sendPacketPayload(packet)) {
-            showWarning(AppI18n::text("批量发送已中止"),
-                        sent > 0 ? AppI18n::text("已发送 %1 条，失败项：%2").arg(sent).arg(packet.name)
-                                 : AppI18n::text("失败项：%1").arg(packet.name));
-            return;
-        }
-        ++sent;
+        enabledPackets.append(packet);
     }
 
-    if (sent == 0) {
+    if (enabledPackets.isEmpty()) {
         showWarning(AppI18n::text("无法批量发送"), AppI18n::text("选中的常用包都已停用"));
         return;
     }
-    const QString skippedText = skipped > 0 ? AppI18n::text("，跳过停用 %1 条").arg(skipped) : QString();
-    showSuccess(AppI18n::text("批量发送完成"), AppI18n::text("已发送 %1 条%2").arg(sent).arg(skippedText));
+
+    const int delayMs = numberEditValue(m_packetBatchDelayEdit, 0, 0, 60000);
+    if (delayMs <= 0 || enabledPackets.size() == 1) {
+        cancelPendingBatchPackets();
+        int sent = 0;
+        for (const SendPacket &packet : enabledPackets) {
+            if (!sendPacketPayload(packet)) {
+                showWarning(AppI18n::text("批量发送已中止"),
+                            sent > 0 ? AppI18n::text("已发送 %1 条，失败项：%2").arg(sent).arg(packet.name)
+                                     : AppI18n::text("失败项：%1").arg(packet.name));
+                return;
+            }
+            ++sent;
+        }
+        const QString skippedText = skipped > 0 ? AppI18n::text("，跳过停用 %1 条").arg(skipped) : QString();
+        showSuccess(AppI18n::text("批量发送完成"), AppI18n::text("已发送 %1 条%2").arg(sent).arg(skippedText));
+        return;
+    }
+
+    cancelPendingBatchPackets();
+    m_pendingBatchPackets = enabledPackets;
+    m_batchPacketDelayMs = delayMs;
+    m_batchPacketSentCount = 0;
+    m_batchPacketSkippedCount = skipped;
+    sendNextPendingBatchPacket();
+}
+
+void WorkbenchPage::sendNextPendingBatchPacket()
+{
+    if (m_pendingBatchPackets.isEmpty()) {
+        return;
+    }
+    if (!m_serial.isOpen() || isFileSendActive()) {
+        cancelPendingBatchPackets();
+        return;
+    }
+
+    const SendPacket packet = m_pendingBatchPackets.takeFirst();
+    if (!sendPacketPayload(packet)) {
+        const int sent = m_batchPacketSentCount;
+        cancelPendingBatchPackets();
+        showWarning(AppI18n::text("批量发送已中止"),
+                    sent > 0 ? AppI18n::text("已发送 %1 条，失败项：%2").arg(sent).arg(packet.name)
+                             : AppI18n::text("失败项：%1").arg(packet.name));
+        return;
+    }
+    ++m_batchPacketSentCount;
+
+    if (m_pendingBatchPackets.isEmpty()) {
+        const int sent = m_batchPacketSentCount;
+        const int skipped = m_batchPacketSkippedCount;
+        cancelPendingBatchPackets();
+        const QString skippedText = skipped > 0 ? AppI18n::text("，跳过停用 %1 条").arg(skipped) : QString();
+        showSuccess(AppI18n::text("批量发送完成"), AppI18n::text("已发送 %1 条%2").arg(sent).arg(skippedText));
+        return;
+    }
+
+    m_packetBatchTimer.start(m_batchPacketDelayMs);
 }
 
 void WorkbenchPage::sendPacket(int row)
@@ -621,7 +692,7 @@ void WorkbenchPage::importSendPackets()
 
     settings.setValue(QStringLiteral("export/folder"), QFileInfo(path).absolutePath());
     updatePacketTable(selectedRow);
-    applyPacket(selectedRow);
+    previewPacket(selectedRow);
     saveSendPackets();
     showSuccess(AppI18n::text("导入完成"),
                 AppI18n::text("新增 %1 条，更新 %2 条，跳过 %3 条").arg(added).arg(replaced).arg(skipped));

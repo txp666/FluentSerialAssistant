@@ -439,6 +439,87 @@ class VirtualSerialPairTest : public QObject
         QSKIP("Pseudo-terminal serial integration is available on Unix platforms");
 #endif
     }
+
+    void faultInjectionFragmentsCoalescesCorruptsAndResets()
+    {
+        auto *pair = VirtualSerialPair::instance();
+        pair->setEnabled(true);
+        SerialController a;
+        SerialController b;
+        QVERIFY(a.openPort(config(VirtualSerialPair::portAName())));
+        QVERIFY(b.openPort(config(VirtualSerialPair::portBName())));
+        QSignalSpy rxB(&b, &SerialController::dataReceived);
+
+        // 1. Fragmentation
+        VirtualSerialFaultConfig fragConfig;
+        fragConfig.fragmentMaxBytes = 3;
+        pair->setFaultConfig(fragConfig);
+        QCOMPARE(pair->faultConfig().fragmentMaxBytes, 3);
+
+        const QByteArray payload = QByteArrayLiteral("ABCDEFGHIJ"); // 10 bytes -> 3, 3, 3, 1
+        QVERIFY(a.writeData(payload));
+        QTRY_COMPARE(received(rxB), payload);
+        QCOMPARE(rxB.size(), 4);
+        for (const QList<QVariant> &chunkArgs : rxB) {
+            QVERIFY(chunkArgs.at(0).toByteArray().size() <= 3);
+        }
+
+        // 2. Delayed coalescing vs separate delayed writes
+        rxB.clear();
+        VirtualSerialFaultConfig coalesceConfig;
+        coalesceConfig.delayMs = 40;
+        coalesceConfig.coalesceWrites = true;
+        pair->setFaultConfig(coalesceConfig);
+        QVERIFY(a.writeData(QByteArrayLiteral("PART1-")));
+        QTest::qWait(10);
+        QVERIFY(a.writeData(QByteArrayLiteral("PART2")));
+        QTRY_COMPARE_WITH_TIMEOUT(received(rxB), QByteArrayLiteral("PART1-PART2"), 1000);
+        QCOMPARE(rxB.size(), 1);
+
+        rxB.clear();
+        coalesceConfig.coalesceWrites = false;
+        pair->setFaultConfig(coalesceConfig);
+        QVERIFY(a.writeData(QByteArrayLiteral("ONE")));
+        QTest::qWait(10);
+        QVERIFY(a.writeData(QByteArrayLiteral("TWO")));
+        QTRY_COMPARE_WITH_TIMEOUT(received(rxB), QByteArrayLiteral("ONETWO"), 1000);
+        QCOMPARE(rxB.size(), 2);
+
+        // 3. Deterministic bit-flip on every N-th delivered chunk
+        rxB.clear();
+        VirtualSerialFaultConfig corruptConfig;
+        corruptConfig.fragmentMaxBytes = 4;
+        corruptConfig.corruptEveryNthChunk = 2;
+        pair->setFaultConfig(corruptConfig);
+        const QByteArray raw = QByteArray::fromHex("101112132021222430313233"); // 3 chunks of 4 bytes
+        QVERIFY(a.writeData(raw));
+        QTRY_COMPARE(rxB.size(), 3);
+        QCOMPARE(rxB.at(0).at(0).toByteArray(), QByteArray::fromHex("10111213")); // chunk 1 untouched
+        QCOMPARE(rxB.at(1).at(0).toByteArray(),
+                 QByteArray::fromHex("20212225")); // chunk 2 last byte 0x24 ^ 0x01 = 0x25
+        QCOMPARE(rxB.at(2).at(0).toByteArray(), QByteArray::fromHex("30313233")); // chunk 3 untouched
+
+        // 4. resetFaultConfig restores clean fast path and resets counters
+        rxB.clear();
+        pair->resetFaultConfig();
+        QCOMPARE(pair->faultConfig().fragmentMaxBytes, 0);
+        QCOMPARE(pair->faultConfig().delayMs, 0);
+        QCOMPARE(pair->faultConfig().coalesceWrites, false);
+        QCOMPARE(pair->faultConfig().corruptEveryNthChunk, 0);
+        QVERIFY(a.writeData(QByteArrayLiteral("CLEAN1")));
+        QVERIFY(a.writeData(QByteArrayLiteral("CLEAN2")));
+        QTRY_COMPARE(received(rxB), QByteArrayLiteral("CLEAN1CLEAN2"));
+        QCOMPARE(rxB.size(), 1);
+
+        // 5. setEnabled(false) also resets fault config
+        pair->setFaultConfig(corruptConfig);
+        QCOMPARE(pair->faultConfig().corruptEveryNthChunk, 2);
+        pair->setEnabled(false);
+        QCOMPARE(pair->faultConfig().fragmentMaxBytes, 0);
+        QCOMPARE(pair->faultConfig().delayMs, 0);
+        QCOMPARE(pair->faultConfig().coalesceWrites, false);
+        QCOMPARE(pair->faultConfig().corruptEveryNthChunk, 0);
+    }
 };
 
 QTEST_GUILESS_MAIN(VirtualSerialPairTest)

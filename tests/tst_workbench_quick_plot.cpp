@@ -1,6 +1,8 @@
 #include "app/core/app_i18n.h"
 #include "app/core/app_settings.h"
 #include "app/core/font_preferences.h"
+#include "app/view/data_table_window.h"
+#include "app/view/plot_measurement_overlay.h"
 #include "app/view/plot_parser_dialog.h"
 #include "app/view/protocol_template_window.h"
 #include "app/view/quick_plot_window.h"
@@ -9,9 +11,12 @@
 #include <FluentQtWidgets/FluentQtWidgets.h>
 
 #include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QPointer>
+#include <QtCore/QTemporaryDir>
 #include <QtCore/QTextStream>
 #include <QtCore/QTimer>
+#include <QtGui/QImage>
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 #include <QtWidgets/QApplication>
@@ -218,20 +223,27 @@ class WorkbenchQuickPlotTest : public QObject
         first->showMinimized();
         QVERIFY(first->isMinimized());
         QVERIFY(first->isVisible());
-        QVERIFY(!first->isPlottingActive());
+        QVERIFY(first->isPlottingActive());
+        QVERIFY(!first->m_plot->updatesEnabled());
+        QCOMPARE(first->m_plot->refreshRate(), 0);
+        QVERIFY(!first->m_channelValueTimer->isActive());
         page.handleReceivedData(QByteArray("4"));
-        QCOMPARE(first->m_rows.size(), 2);
+        QCOMPARE(first->m_rows.size(), 3);
+        QVERIFY(!first->m_channelValueTimer->isActive());
         first->showNormal();
-        QCOMPARE(first->m_rows.size(), 2);
+        QVERIFY(first->m_plot->updatesEnabled());
+        QVERIFY(first->m_plot->refreshRate() > 0);
+        QCOMPARE(first->m_rows.size(), 3);
         page.handleReceivedData(QByteArray("5"));
-        QCOMPARE(first->m_plot->points(), QVector<QPointF>({QPointF(0, 1), QPointF(1, 3), QPointF(2, 5)}));
+        QCOMPARE(first->m_plot->points(),
+                 QVector<QPointF>({QPointF(0, 1), QPointF(1, 3), QPointF(2, 4), QPointF(3, 5)}));
         QCOMPARE(second->m_rows.size(), 5);
 
         QVERIFY(first->testAttribute(Qt::WA_DeleteOnClose));
         first->close();
         QVERIFY(!first->isPlottingActive());
         page.handleReceivedData(QByteArray("6"));
-        QCOMPARE(first->m_rows.size(), 3);
+        QCOMPARE(first->m_rows.size(), 4);
         QCOMPARE(second->m_rows.size(), 6);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(!first);
@@ -891,10 +903,15 @@ class WorkbenchQuickPlotTest : public QObject
         QVERIFY(refreshTimer->isActive());
         window->showMinimized();
         QVERIFY(!refreshTimer->isActive());
+        QVERIFY(window->isPlottingActive());
+        QVERIFY(!window->m_plot->updatesEnabled());
         page.handleReceivedData(QByteArray::number(initialSamples + 2));
-        QCOMPARE(window->m_rows.size(), initialSamples + 1);
+        QCOMPARE(window->m_rows.size(), initialSamples + 2);
+        QVERIFY(!refreshTimer->isActive());
         window->showNormal();
-        QCOMPARE(window->m_rows.size(), initialSamples + 1);
+        QCOMPARE(window->m_plot->refreshRate(), 47);
+        QVERIFY(window->m_plot->updatesEnabled());
+        QCOMPARE(window->m_rows.size(), initialSamples + 2);
         page.handleReceivedData(QByteArray::number(initialSamples + 3));
         QVERIFY(refreshTimer->isActive());
         window->close();
@@ -995,6 +1012,300 @@ class WorkbenchQuickPlotTest : public QObject
         QVERIFY(valueItem);
         QCOMPARE(valueItem->font().family(), AppFontPreferences::inputMonospaceFont().family());
         QCOMPARE(valueItem->font().pixelSize(), 13);
+    }
+
+    void dualCursorsIntervalStatsChannelStatsAndPngExport()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        AppPlot::ParserConfig parser;
+        parser.protocol = AppPlot::Protocol::KeyValue;
+        auto *window = page.createQuickPlotWindow(parser);
+        QVERIFY(window);
+        window->resize(1120, 620);
+        QApplication::processEvents();
+
+        auto *overlay = window->measurementOverlay();
+        QVERIFY(overlay);
+        auto *measurementLabel = window->findChild<QLabel *>(QStringLiteral("quickPlotMeasurementLabel"));
+        QVERIFY(measurementLabel);
+        QCOMPARE(measurementLabel->font().family(), AppFontPreferences::inputMonospaceFont().family());
+        QCOMPARE(measurementLabel->font().pixelSize(), 12);
+
+        const QDateTime t0 = QDateTime::fromString(QStringLiteral("2026-12-01T10:00:00.000Z"), Qt::ISODateWithMs);
+        const QVector<double> tempValues{10.0, 20.0, 50.0, 30.0, 40.0};
+        const QVector<double> voltValues{1.0, 2.0, 3.0, 4.0, 5.0};
+        for (int i = 0; i < tempValues.size(); ++i) {
+            window->appendValues(t0.addMSecs(i * 100), {{QStringLiteral("temp"), tempValues.at(i)},
+                                                        {QStringLiteral("volt"), voltValues.at(i)}});
+        }
+
+        // Programmatic A/B cursor placement and interval statistics on active channel (temp).
+        overlay->setCursorA(1.0);
+        overlay->setCursorB(3.0);
+        QVERIFY(overlay->hasCursorA() && overlay->hasCursorB());
+        const auto interval = overlay->summary();
+        QVERIFY(interval.hasStats);
+        QCOMPARE(interval.seriesName, QStringLiteral("temp"));
+        QCOMPARE(interval.sampleCount, 3);
+        QVERIFY(qAbs(interval.deltaX - 2.0) < 1e-6);
+        QVERIFY(qAbs(interval.deltaTimeSec - 0.2) < 1e-6);
+        QVERIFY(qAbs(interval.frequencyHz - 5.0) < 1e-6);
+        QVERIFY(qAbs(interval.cursorAY - 20.0) < 1e-6);
+        QVERIFY(qAbs(interval.cursorBY - 30.0) < 1e-6);
+        QVERIFY(qAbs(interval.deltaY - 10.0) < 1e-6);
+        QVERIFY(qAbs(interval.min - 20.0) < 1e-6);
+        QVERIFY(qAbs(interval.max - 50.0) < 1e-6);
+        QVERIFY(qAbs(interval.avg - (100.0 / 3.0)) < 1e-6);
+        QVERIFY(qAbs(interval.peakToPeak - 30.0) < 1e-6);
+        QVERIFY(qAbs(interval.rateHz - 10.0) < 1e-6);
+        QVERIFY(measurementLabel->text().contains(QStringLiteral("A/B:")));
+        QVERIFY(measurementLabel->text().contains(QStringLiteral("Pk-Pk")));
+
+        // Selecting channel 1 switches measurement active series to volt.
+        window->m_channelTable->selectRow(1);
+        QCOMPARE(overlay->activeSeriesIndex(), 1);
+        const auto voltSummary = overlay->summary();
+        QCOMPARE(voltSummary.seriesName, QStringLiteral("volt"));
+        QVERIFY(qAbs(voltSummary.min - 2.0) < 1e-6);
+        QVERIFY(qAbs(voltSummary.max - 4.0) < 1e-6);
+        QVERIFY(qAbs(voltSummary.deltaY - 2.0) < 1e-6);
+
+        // Clearing cursors falls back to full visible window stats.
+        window->m_channelTable->selectRow(0);
+        overlay->clearCursors();
+        QVERIFY(!overlay->hasCursorA() && !overlay->hasCursorB());
+        const auto visible = overlay->summary();
+        QVERIFY(visible.hasStats);
+        QCOMPARE(visible.sampleCount, 5);
+        QVERIFY(qAbs(visible.min - 10.0) < 1e-6);
+        QVERIFY(qAbs(visible.max - 50.0) < 1e-6);
+        QVERIFY(qAbs(visible.avg - 30.0) < 1e-6);
+        QVERIFY(qAbs(visible.peakToPeak - 40.0) < 1e-6);
+
+        // Shift+LeftClick places Cursor A and Alt+LeftClick places Cursor B even when cursor mode is off.
+        QVERIFY(!overlay->isCursorModeEnabled());
+        const QRectF plotRect = overlay->plotRect();
+        QVERIFY(plotRect.width() > 50.0 && plotRect.height() > 50.0);
+        const QPoint clickA(qRound(plotRect.left() + plotRect.width() * 0.25), qRound(plotRect.center().y()));
+        const QPoint clickB(qRound(plotRect.left() + plotRect.width() * 0.75), qRound(plotRect.center().y()));
+        QTest::mouseClick(window->m_plot, Qt::LeftButton, Qt::ShiftModifier, clickA);
+        QTest::mouseClick(window->m_plot, Qt::LeftButton, Qt::AltModifier, clickB);
+        QVERIFY(overlay->hasCursorA() && overlay->hasCursorB());
+        QVERIFY(overlay->cursorBX() > overlay->cursorAX());
+        const double xMin = overlay->viewXMinimum();
+        const double xMax = overlay->viewXMaximum();
+        const double expectedA = xMin + (clickA.x() - plotRect.left()) / plotRect.width() * (xMax - xMin);
+        const double expectedB = xMin + (clickB.x() - plotRect.left()) / plotRect.width() * (xMax - xMin);
+        QVERIFY(qAbs(overlay->cursorAX() - expectedA) < 1e-6);
+        QVERIFY(qAbs(overlay->cursorBX() - expectedB) < 1e-6);
+
+        // Toolbar cursor mode toggle and clear button stay wired to overlay.
+        auto *cursorToggle = window->findChild<FluentQt::ToggleButton *>(QStringLiteral("quickPlotCursorToggle"));
+        auto *clearCursors = window->findChild<QToolButton *>(QStringLiteral("quickPlotClearCursors"));
+        QVERIFY(cursorToggle && clearCursors);
+        cursorToggle->click();
+        QVERIFY(overlay->isCursorModeEnabled());
+        clearCursors->click();
+        QVERIFY(!overlay->hasCursorA() && !overlay->hasCursorB());
+
+        // channelStats() reflects transformed points.
+        window->m_channelScaleSpin->setValue(2.0);
+        window->m_channelOffsetSpin->setValue(5.0);
+        const auto stats = window->channelStats();
+        QCOMPARE(stats.size(), 2);
+        QCOMPARE(stats.at(0).name, QStringLiteral("temp"));
+        QCOMPARE(stats.at(0).count, 5);
+        QVERIFY(qAbs(stats.at(0).latest - 85.0) < 1e-6);
+        QVERIFY(qAbs(stats.at(0).min - 25.0) < 1e-6);
+        QVERIFY(qAbs(stats.at(0).max - 105.0) < 1e-6);
+        QVERIFY(qAbs(stats.at(0).avg - 65.0) < 1e-6);
+        QVERIFY(qAbs(stats.at(0).peakToPeak - 80.0) < 1e-6);
+        QCOMPARE(stats.at(1).name, QStringLiteral("volt"));
+        QCOMPARE(stats.at(1).count, 5);
+        QVERIFY(qAbs(stats.at(1).latest - 5.0) < 1e-6);
+
+        // savePlotImage() produces a valid non-empty PNG.
+        overlay->setCursorA(1.0);
+        overlay->setCursorB(3.0);
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString pngPath = tempDir.filePath(QStringLiteral("quick_plot.png"));
+        QVERIFY(window->savePlotImage(pngPath));
+        QVERIFY(QFileInfo(pngPath).size() > 0);
+        const QImage exported(pngPath);
+        QVERIFY(!exported.isNull());
+        QVERIFY(exported.width() > 0 && exported.height() > 0);
+    }
+
+    void triggerMarkersRenderAndClearWithData()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        AppPlot::ParserConfig parser;
+        parser.protocol = AppPlot::Protocol::KeyValue;
+        auto *window = page.createQuickPlotWindow(parser);
+        QVERIFY(window);
+        window->resize(1120, 620);
+        QApplication::processEvents();
+
+        auto *overlay = window->measurementOverlay();
+        QVERIFY(overlay);
+        QVERIFY(overlay->eventMarkers().isEmpty());
+
+        // Before any samples exist, addTriggerMarker() places marker at x = 0.
+        window->addTriggerMarker(QStringLiteral("Init"));
+        QCOMPARE(overlay->eventMarkers().size(), 1);
+        QCOMPARE(overlay->eventMarkers().first().x, 0.0);
+        QCOMPARE(overlay->eventMarkers().first().label, QStringLiteral("Init"));
+        window->clearData();
+        QVERIFY(overlay->eventMarkers().isEmpty());
+
+        const QDateTime t0 = QDateTime::fromString(QStringLiteral("2026-12-26T10:00:00.000Z"), Qt::ISODateWithMs);
+        window->appendValues(t0, {{QStringLiteral("temp"), 20.0}});
+        window->appendValues(t0.addMSecs(100), {{QStringLiteral("temp"), 25.0}});
+        window->appendValues(t0.addMSecs(200), {{QStringLiteral("temp"), 95.0}});
+
+        window->addTriggerMarker(QStringLiteral("temp = 95 越限 (very long trigger reason label)"));
+        QCOMPARE(overlay->eventMarkers().size(), 1);
+        QCOMPARE(overlay->eventMarkers().first().x, 2.0);
+        QCOMPARE(overlay->eventMarkers().first().label,
+                 QStringLiteral("temp = 95 越限 (very long trigger reason label)"));
+
+        // Exercise cursor-vs-marker badge collision and headless paint in both Light and Dark themes.
+        overlay->setCursorA(2.0);
+        overlay->addEventMarker(2.0, QStringLiteral("Second Marker"), QColor(245, 158, 11));
+        QCOMPARE(overlay->eventMarkers().size(), 2);
+
+        const QPixmap lightPixmap = window->m_plot->grab();
+        QVERIFY(!lightPixmap.isNull());
+        QVERIFY(lightPixmap.width() > 0 && lightPixmap.height() > 0);
+
+        FluentQt::ThemeManager::instance()->setTheme(FluentQt::Theme::Dark);
+        QApplication::processEvents();
+        const QPixmap darkPixmap = window->m_plot->grab();
+        QVERIFY(!darkPixmap.isNull());
+        FluentQt::ThemeManager::instance()->setTheme(FluentQt::Theme::Light);
+
+        window->clearData();
+        QVERIFY(overlay->eventMarkers().isEmpty());
+    }
+
+    void locateRecordRequestedAndHardwareTimestampElapsedSeconds()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        AppProtocol::ProtocolTemplate tpl = AppProtocol::defaultTemplate();
+        tpl.name = QStringLiteral("DeviceClockPlot");
+        tpl.payloadFields = {
+            {QStringLiteral("ts"), 0, AppPlot::BinaryType::UInt32, AppPlot::ByteOrder::LittleEndian, 1.0, 0.0},
+            {QStringLiteral("temp"), 4, AppPlot::BinaryType::Int16, AppPlot::ByteOrder::LittleEndian, 0.1, 0.0}};
+        tpl.timestampField = QStringLiteral("ts");
+        tpl.timestampUnitSeconds = 0.001;
+
+        auto *window = page.createQuickPlotWindow(AppProtocol::payloadParserConfig(tpl), &tpl);
+        QVERIFY(window);
+        window->resize(1120, 620);
+        QApplication::processEvents();
+
+        auto *overlay = window->measurementOverlay();
+        auto *locateBtn = window->findChild<QToolButton *>(QStringLiteral("quickPlotLocateFrame"));
+        QVERIFY(overlay && locateBtn);
+
+        const auto makeFrame = [](quint32 tsMs, qint16 tempRaw) {
+            QByteArray frame = QByteArray::fromHex("AA550610");
+            frame.append(char(tsMs & 0xff));
+            frame.append(char((tsMs >> 8) & 0xff));
+            frame.append(char((tsMs >> 16) & 0xff));
+            frame.append(char((tsMs >> 24) & 0xff));
+            frame.append(char(tempRaw & 0xff));
+            frame.append(char((quint16(tempRaw) >> 8) & 0xff));
+            frame += AppChecksum::calculate(frame, QStringLiteral("crc16-modbus"), AppChecksum::ByteOrder::LittleEndian)
+                         .bytes;
+            return frame;
+        };
+
+        // All 3 frames arrive at the exact same host timestamp; hardware ts provides 0.0 s, 0.2 s, 0.4 s.
+        const QDateTime burstTime =
+            QDateTime::fromString(QStringLiteral("2026-12-26T10:00:00.000Z"), Qt::ISODateWithMs);
+        window->appendRecord(burstTime, {}, makeFrame(2000, 210), false, 11);
+        window->appendRecord(burstTime, {}, makeFrame(2200, 250), false, 22);
+        window->appendRecord(burstTime, {}, makeFrame(2400, 310), false, 33);
+
+        QCOMPARE(window->m_rows.size(), 3);
+        QVERIFY(window->m_rows.at(0).hasDeviceTimeSec);
+        QVERIFY(qAbs(window->m_rows.at(0).deviceTimeSec - 0.0) < 1e-6);
+        QVERIFY(qAbs(window->m_rows.at(1).deviceTimeSec - 0.2) < 1e-6);
+        QVERIFY(qAbs(window->m_rows.at(2).deviceTimeSec - 0.4) < 1e-6);
+
+        overlay->setCursorA(0.0);
+        overlay->setCursorB(2.0);
+        const auto meas = overlay->summary();
+        QVERIFY(qAbs(meas.deltaTimeSec - 0.4) < 1e-6);
+        QVERIFY(qAbs(meas.frequencyHz - 2.5) < 1e-6);
+
+        // Locate frame via Cursor A -> record 22.
+        QSignalSpy locateSpy(window, &QuickPlotWindow::locateRecordRequested);
+        overlay->setCursorA(1.1);
+        locateBtn->click();
+        QCOMPARE(locateSpy.count(), 1);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(22));
+
+        // Clear cursors, add trigger marker for record 11 -> locate button emits 11.
+        overlay->clearCursors();
+        window->addTriggerMarker(QStringLiteral("Spike"), 11);
+        locateBtn->click();
+        QCOMPARE(locateSpy.count(), 2);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(11));
+
+        // Double-click near marker at x=2 -> emits marker's recordId (11).
+        const QRectF pr = overlay->plotRect();
+        const double xMin = overlay->viewXMinimum();
+        const double xMax = overlay->viewXMaximum();
+        const int rawMarkerPx = qRound(pr.left() + (2.0 - xMin) / qMax(1e-6, xMax - xMin) * pr.width());
+        const int markerPx = qBound(int(std::ceil(pr.left())) + 1, rawMarkerPx, int(std::floor(pr.right())) - 1);
+        QTest::mouseDClick(window->m_plot, Qt::LeftButton, Qt::NoModifier, QPoint(markerPx, qRound(pr.center().y())));
+        QCOMPARE(locateSpy.count(), 3);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(11));
+
+        // Clear markers -> locate button falls back to latest row record 33.
+        overlay->clearEventMarkers();
+        locateBtn->click();
+        QCOMPARE(locateSpy.count(), 4);
+        QCOMPARE(locateSpy.last().at(0).toLongLong(), qint64(33));
+    }
+
+    void threeWayPlotJumpSelectsTerminalAndVisibleDataTable()
+    {
+        WorkbenchPage page(nullptr, false, false);
+        page.showDataTableWindow();
+        QVERIFY(page.m_dataTableWindow && page.m_dataTableWindow->isVisible());
+
+        auto *plotWindow = page.createQuickPlotWindow(keyValueParser(QStringLiteral("temp")));
+        QVERIFY(plotWindow);
+        plotWindow->resize(1120, 620);
+        QApplication::processEvents();
+
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArrayLiteral("temp=10.5\n"));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArrayLiteral("temp=25.0\n"));
+        page.appendRecord(WorkbenchPage::RecordDirection::Rx, QByteArrayLiteral("temp=42.5\n"));
+        page.flushPendingLines();
+        page.flushDataTableWindow();
+
+        QCOMPARE(plotWindow->m_rows.size(), 3);
+        const qint64 targetRecordId = plotWindow->m_rows.at(1).recordId;
+        QCOMPARE(targetRecordId, qint64(1));
+
+        auto *overlay = plotWindow->measurementOverlay();
+        auto *locateBtn = plotWindow->findChild<QToolButton *>(QStringLiteral("quickPlotLocateFrame"));
+        QVERIFY(overlay && locateBtn);
+
+        overlay->setCursorA(1.0);
+        locateBtn->click();
+
+        QVERIFY(page.m_terminalView->textCursor().selectedText().contains(QStringLiteral("temp=25.0")));
+
+        auto *tableView = page.m_dataTableWindow->findChild<FluentQt::TableView *>();
+        QVERIFY(tableView);
+        QVERIFY(tableView->currentIndex().isValid());
+        QCOMPARE(tableView->currentIndex().data(DataTableModel::RecordIndexRole).toLongLong(), targetRecordId);
     }
 };
 

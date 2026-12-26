@@ -3,9 +3,11 @@
 #include "app/control/local_control_client.h"
 
 #include <QtCore/QFile>
+#include <QtCore/QHash>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonParseError>
 #include <QtCore/QTextStream>
+#include <QtCore/QtGlobal>
 
 #include <cstdio>
 
@@ -54,6 +56,16 @@ QJsonObject integerProperty(const QString &description, int minimum, int maximum
     return property;
 }
 
+QJsonObject cursorProperty(const QString &description, qint64 minimum, qint64 defaultValue)
+{
+    QJsonObject property;
+    property.insert(QStringLiteral("type"), QStringLiteral("integer"));
+    property.insert(QStringLiteral("description"), description);
+    property.insert(QStringLiteral("minimum"), minimum);
+    property.insert(QStringLiteral("default"), defaultValue);
+    return property;
+}
+
 QJsonObject booleanProperty(const QString &description, bool defaultValue)
 {
     QJsonObject property;
@@ -63,12 +75,28 @@ QJsonObject booleanProperty(const QString &description, bool defaultValue)
     return property;
 }
 
+QJsonObject optionalBooleanProperty(const QString &description)
+{
+    QJsonObject property;
+    property.insert(QStringLiteral("type"), QStringLiteral("boolean"));
+    property.insert(QStringLiteral("description"), description);
+    return property;
+}
+
 QJsonObject numberProperty(const QString &description, double defaultValue)
 {
     QJsonObject property;
     property.insert(QStringLiteral("type"), QStringLiteral("number"));
     property.insert(QStringLiteral("description"), description);
     property.insert(QStringLiteral("default"), defaultValue);
+    return property;
+}
+
+QJsonObject optionalNumberProperty(const QString &description)
+{
+    QJsonObject property;
+    property.insert(QStringLiteral("type"), QStringLiteral("number"));
+    property.insert(QStringLiteral("description"), description);
     return property;
 }
 
@@ -114,9 +142,21 @@ QString actionForTool(const QString &name)
         {QStringLiteral("serial_send_text"), QStringLiteral("serial.send_text")},
         {QStringLiteral("serial_send_hex"), QStringLiteral("serial.send_hex")},
         {QStringLiteral("serial_get_records"), QStringLiteral("serial.records")},
+        {QStringLiteral("serial_read_since"), QStringLiteral("serial.read_since")},
+        {QStringLiteral("serial_wait_for"), QStringLiteral("serial.wait_for")},
+        {QStringLiteral("serial_set_lines"), QStringLiteral("serial.set_lines")},
+        {QStringLiteral("serial_clear"), QStringLiteral("serial.clear")},
         {QStringLiteral("protocol_list"), QStringLiteral("protocol.list")},
         {QStringLiteral("protocol_select"), QStringLiteral("protocol.select")},
+        {QStringLiteral("protocol_get_values"), QStringLiteral("protocol.values")},
         {QStringLiteral("plot_open"), QStringLiteral("plot.open")},
+        {QStringLiteral("plot_get_stats"), QStringLiteral("plot.stats")},
+        {QStringLiteral("macro_run"), QStringLiteral("macro.run")},
+        {QStringLiteral("virtual_set_faults"), QStringLiteral("virtual.faults")},
+        {QStringLiteral("trigger_configure"), QStringLiteral("trigger.configure")},
+        {QStringLiteral("trigger_get_status"), QStringLiteral("trigger.status")},
+        {QStringLiteral("capture_save"), QStringLiteral("capture.save")},
+        {QStringLiteral("capture_load"), QStringLiteral("capture.load")},
     };
     return actions.value(name);
 }
@@ -249,8 +289,17 @@ QJsonObject McpServer::handleToolCall(const QJsonValue &id, const QJsonObject &p
         return jsonRpcError(id, -32602, QStringLiteral("Tool arguments must be an object"));
     }
 
-    const AppControl::ClientReply clientReply =
-        AppControl::LocalControlClient::call(action, argumentsValue.toObject(), 5000);
+    const QJsonObject arguments = argumentsValue.toObject();
+    int ipcTimeoutMs = 5000;
+    if (name == QStringLiteral("serial_wait_for")) {
+        ipcTimeoutMs = qBound(5000, arguments.value(QStringLiteral("timeoutMs")).toInt(5000) + 3000, 65000);
+    } else if (name == QStringLiteral("serial_set_lines")) {
+        ipcTimeoutMs = qBound(5000, arguments.value(QStringLiteral("pulseMs")).toInt(0) + 3000, 10000);
+    } else if (name == QStringLiteral("macro_run")) {
+        ipcTimeoutMs = 120000;
+    }
+
+    const AppControl::ClientReply clientReply = AppControl::LocalControlClient::call(action, arguments, ipcTimeoutMs);
     QJsonObject controlResponse;
     if (clientReply.transportOk) {
         controlResponse = clientReply.response;
@@ -377,6 +426,76 @@ QJsonArray McpServer::tools() const
                                       "records include structured command, payload, and checksum parsing."),
                        objectSchema(recordProperties), true));
 
+    QJsonObject readSinceProperties = optionalSessionProperties();
+    readSinceProperties.insert(
+        QStringLiteral("afterRecordId"),
+        cursorProperty(
+            QStringLiteral("Exclusive lower-bound record ID. Pass -1 to read from the oldest retained record."), -1,
+            -1));
+    readSinceProperties.insert(
+        QStringLiteral("direction"),
+        stringProperty(QStringLiteral("Traffic direction filter."),
+                       QJsonArray{QStringLiteral("all"), QStringLiteral("rx"), QStringLiteral("tx")}));
+    readSinceProperties.insert(QStringLiteral("limit"),
+                               integerProperty(QStringLiteral("Maximum records to return."), 1, 1000, 200));
+    readSinceProperties.insert(
+        QStringLiteral("maxBytes"),
+        integerProperty(QStringLiteral("Maximum payload bytes to return in one page."), 1024, 524288, 262144));
+    result.append(tool(QStringLiteral("serial_read_since"), QStringLiteral("Read incremental serial records"),
+                       QStringLiteral("Read records incrementally after a monotonic record cursor with byte-budget "
+                                      "pagination and drop detection."),
+                       objectSchema(readSinceProperties), true));
+
+    QJsonObject waitForProperties = optionalSessionProperties();
+    waitForProperties.insert(QStringLiteral("pattern"),
+                             stringProperty(QStringLiteral("Pattern to match for text, hex, or regex mode.")));
+    waitForProperties.insert(QStringLiteral("mode"),
+                             stringProperty(QStringLiteral("Match mode."),
+                                            QJsonArray{QStringLiteral("text"), QStringLiteral("hex"),
+                                                       QStringLiteral("regex"), QStringLiteral("protocol_field")}));
+    waitForProperties.insert(
+        QStringLiteral("direction"),
+        stringProperty(QStringLiteral("Traffic direction filter (default rx)."),
+                       QJsonArray{QStringLiteral("all"), QStringLiteral("rx"), QStringLiteral("tx")}));
+    waitForProperties.insert(
+        QStringLiteral("afterRecordId"),
+        cursorProperty(QStringLiteral("Exclusive cursor. Pass -1 to wait only for newly arriving records, or >= 0 to "
+                                      "scan buffered records after this ID first."),
+                       -1, -1));
+    waitForProperties.insert(QStringLiteral("field"),
+                             stringProperty(QStringLiteral("Decoded protocol field name for protocol_field mode.")));
+    waitForProperties.insert(QStringLiteral("address"),
+                             stringProperty(QStringLiteral("Optional device address filter for protocol_field mode.")));
+    waitForProperties.insert(
+        QStringLiteral("minValue"),
+        optionalNumberProperty(QStringLiteral("Optional inclusive lower bound for protocol_field mode.")));
+    waitForProperties.insert(
+        QStringLiteral("maxValue"),
+        optionalNumberProperty(QStringLiteral("Optional inclusive upper bound for protocol_field mode.")));
+    waitForProperties.insert(QStringLiteral("timeoutMs"),
+                             integerProperty(QStringLiteral("Maximum time to wait in milliseconds."), 50, 60000, 5000));
+    result.append(tool(QStringLiteral("serial_wait_for"), QStringLiteral("Wait for serial match"),
+                       QStringLiteral("Wait asynchronously for incoming serial traffic matching text, hex, regex, or "
+                                      "a decoded protocol field value within optional bounds."),
+                       objectSchema(waitForProperties), true, false, true, true));
+
+    QJsonObject setLinesProperties = optionalSessionProperties();
+    setLinesProperties.insert(QStringLiteral("dtr"), optionalBooleanProperty(QStringLiteral("Target DTR line state.")));
+    setLinesProperties.insert(QStringLiteral("rts"), optionalBooleanProperty(QStringLiteral("Target RTS line state.")));
+    setLinesProperties.insert(
+        QStringLiteral("pulseMs"),
+        integerProperty(QStringLiteral("Optional pulse duration in milliseconds; restores prior line state afterward."),
+                        0, 2000, 0));
+    result.append(tool(QStringLiteral("serial_set_lines"), QStringLiteral("Control DTR/RTS lines"),
+                       QStringLiteral("Set or momentarily pulse DTR and/or RTS modem control lines on the open serial "
+                                      "session (for example MCU reset/bootloader entry)."),
+                       objectSchema(setLinesProperties), false, true, false, true));
+
+    result.append(tool(QStringLiteral("serial_clear"), QStringLiteral("Clear serial records and counters"),
+                       QStringLiteral("Clear buffered records, terminal view, and byte counters while advancing "
+                                      "firstRecordId monotonically so existing cursors remain valid."),
+                       objectSchema(optionalSessionProperties()), false, true, true));
+
     result.append(tool(QStringLiteral("protocol_list"), QStringLiteral("List protocol templates"),
                        QStringLiteral("List binary protocol templates and the current enabled selection."),
                        objectSchema(optionalSessionProperties()), true));
@@ -388,6 +507,15 @@ QJsonArray McpServer::tools() const
     result.append(tool(QStringLiteral("protocol_select"), QStringLiteral("Select protocol template"),
                        QStringLiteral("Select a saved binary protocol template and enable or disable frame parsing."),
                        objectSchema(protocolProperties, QJsonArray{QStringLiteral("name")}), false, false, true));
+
+    QJsonObject protocolValuesProperties = optionalSessionProperties();
+    protocolValuesProperties.insert(
+        QStringLiteral("name"), stringProperty(QStringLiteral(
+                                    "Optional protocol template name. Omit to use the currently selected template.")));
+    result.append(tool(QStringLiteral("protocol_get_values"), QStringLiteral("Get decoded protocol values"),
+                       QStringLiteral("Return latest decoded per-device field values and valid/error frame counts for "
+                                      "the active or named protocol template."),
+                       objectSchema(protocolValuesProperties), true));
 
     QJsonObject plotProperties = optionalSessionProperties();
     plotProperties.insert(
@@ -441,6 +569,121 @@ QJsonArray McpServer::tools() const
                                       "multi-word key-value fields, nested JSON, field selection, and typed binary "
                                       "frame or protocol-payload fields."),
                        objectSchema(plotProperties), false, false, true));
+
+    result.append(tool(QStringLiteral("plot_get_stats"), QStringLiteral("Get plot channel statistics"),
+                       QStringLiteral("Compute per-channel summary statistics (count, latest, min, max, avg, "
+                                      "peakToPeak) over buffered RX records using the active plot parser."),
+                       objectSchema(optionalSessionProperties()), true));
+
+    QJsonObject macroProperties = optionalSessionProperties();
+    macroProperties.insert(QStringLiteral("loops"),
+                           integerProperty(QStringLiteral("Number of macro sequence loops to execute."), 1, 100, 1));
+    result.append(tool(QStringLiteral("macro_run"), QStringLiteral("Run configured macro sequence"),
+                       QStringLiteral("Execute the session's saved macro sequence asynchronously and return a "
+                                      "structured pass/fail report for every step."),
+                       objectSchema(macroProperties), false, true, false, true));
+
+    QJsonObject faultProperties;
+    faultProperties.insert(QStringLiteral("enablePair"), optionalBooleanProperty(QStringLiteral(
+                                                             "Enable or disable the built-in virtual serial pair.")));
+    faultProperties.insert(
+        QStringLiteral("fragmentMaxBytes"),
+        integerProperty(QStringLiteral("Split each virtual write into chunks of at most N bytes (0 disables)."), 0,
+                        4096, 0));
+    faultProperties.insert(
+        QStringLiteral("delayMs"),
+        integerProperty(QStringLiteral("Delay each virtual chunk delivery in milliseconds (0 disables)."), 0, 5000, 0));
+    faultProperties.insert(
+        QStringLiteral("coalesceWrites"),
+        optionalBooleanProperty(QStringLiteral("Coalesce queued writes within the delay window when delayMs > 0.")));
+    faultProperties.insert(
+        QStringLiteral("corruptEveryNthChunk"),
+        integerProperty(QStringLiteral("Flip bit 0 on the last byte of every N-th delivered chunk (0 disables)."), 0,
+                        1000, 0));
+    faultProperties.insert(QStringLiteral("reset"),
+                           booleanProperty(QStringLiteral("Reset all fault injection settings to defaults."), false));
+    result.append(tool(QStringLiteral("virtual_set_faults"), QStringLiteral("Configure virtual serial fault injection"),
+                       QStringLiteral("Enable/disable the built-in virtual serial pair and configure deterministic "
+                                      "chunk fragmentation, latency, coalescing, and bit-flip fault injection."),
+                       objectSchema(faultProperties), false, false, true));
+
+    QJsonObject triggerConfigureProperties = optionalSessionProperties();
+    triggerConfigureProperties.insert(
+        QStringLiteral("armed"),
+        booleanProperty(QStringLiteral("Arm (true) or disarm (false) the anomaly trigger."), true));
+    triggerConfigureProperties.insert(
+        QStringLiteral("mode"),
+        stringProperty(QStringLiteral("Anomaly trigger condition mode."),
+                       QJsonArray{QStringLiteral("protocol_error"), QStringLiteral("text"), QStringLiteral("regex"),
+                                  QStringLiteral("hex"), QStringLiteral("field_range"), QStringLiteral("timeout")}));
+    triggerConfigureProperties.insert(QStringLiteral("pattern"),
+                                      stringProperty(QStringLiteral("Pattern for text, regex, or hex trigger mode.")));
+    triggerConfigureProperties.insert(
+        QStringLiteral("caseSensitive"),
+        booleanProperty(QStringLiteral("Use case-sensitive matching for text or regex mode."), false));
+    triggerConfigureProperties.insert(
+        QStringLiteral("field"),
+        stringProperty(QStringLiteral("Decoded protocol field name for field_range trigger mode.")));
+    triggerConfigureProperties.insert(
+        QStringLiteral("minValue"),
+        optionalNumberProperty(QStringLiteral("Lower threshold for field_range trigger (values below trigger).")));
+    triggerConfigureProperties.insert(
+        QStringLiteral("maxValue"),
+        optionalNumberProperty(QStringLiteral("Upper threshold for field_range trigger (values above trigger).")));
+    triggerConfigureProperties.insert(
+        QStringLiteral("idleTimeoutMs"),
+        integerProperty(QStringLiteral("Receive idle timeout in milliseconds for timeout mode."), 100, 600000, 3000));
+    triggerConfigureProperties.insert(
+        QStringLiteral("preWindowMs"),
+        integerProperty(QStringLiteral("Pre-trigger retention window in milliseconds for snapshot capture."), 0, 600000,
+                        3000));
+    triggerConfigureProperties.insert(
+        QStringLiteral("postWindowMs"),
+        integerProperty(QStringLiteral("Post-trigger capture window in milliseconds before finalizing snapshot."), 0,
+                        600000, 2000));
+    triggerConfigureProperties.insert(
+        QStringLiteral("singleShot"),
+        booleanProperty(QStringLiteral("Automatically disarm after the first trigger hit."), true));
+    triggerConfigureProperties.insert(
+        QStringLiteral("autoFreeze"),
+        booleanProperty(QStringLiteral("Freeze terminal and data table when trigger capture completes."), true));
+    triggerConfigureProperties.insert(
+        QStringLiteral("autoSaveSnapshot"),
+        booleanProperty(QStringLiteral("Automatically save a pre/post-trigger .fsacap snapshot file."), true));
+    triggerConfigureProperties.insert(
+        QStringLiteral("snapshotDir"),
+        stringProperty(QStringLiteral("Optional directory where trigger snapshots are saved.")));
+    result.append(tool(QStringLiteral("trigger_configure"), QStringLiteral("Configure anomaly trigger"),
+                       QStringLiteral("Arm or disarm a pre/post-trigger anomaly capture rule (CRC/parse error, text, "
+                                      "regex, hex, protocol field out-of-range, or receive idle timeout)."),
+                       objectSchema(triggerConfigureProperties), false, false, true));
+
+    result.append(tool(QStringLiteral("trigger_get_status"), QStringLiteral("Get anomaly trigger status"),
+                       QStringLiteral("Inspect current anomaly trigger arm state, configuration, hit count, latest "
+                                      "snapshot path, and recorded trigger events."),
+                       objectSchema(optionalSessionProperties()), true));
+
+    QJsonObject captureSaveProperties = optionalSessionProperties();
+    captureSaveProperties.insert(QStringLiteral("path"),
+                                 stringProperty(QStringLiteral("Destination .fsacap capture file path.")));
+    result.append(tool(QStringLiteral("capture_save"), QStringLiteral("Save session capture (.fsacap)"),
+                       QStringLiteral("Export the current session's timestamped records, serial config, protocol "
+                                      "metadata, and trigger events to a .fsacap file."),
+                       objectSchema(captureSaveProperties, QJsonArray{QStringLiteral("path")}), false, false, true));
+
+    QJsonObject captureLoadProperties = optionalSessionProperties();
+    captureLoadProperties.insert(QStringLiteral("path"),
+                                 stringProperty(QStringLiteral("Source .fsacap capture file path.")));
+    captureLoadProperties.insert(
+        QStringLiteral("instantReplay"),
+        booleanProperty(QStringLiteral("Immediately replay all records into the session and plots (true) or load "
+                                       "paused at the start of the timeline bar (false)."),
+                        true));
+    result.append(
+        tool(QStringLiteral("capture_load"), QStringLiteral("Load session capture (.fsacap)"),
+             QStringLiteral("Load a .fsacap recording into the target session's offline timeline replay bar, "
+                            "optionally replaying all records immediately for inspection or offline re-parse."),
+             objectSchema(captureLoadProperties, QJsonArray{QStringLiteral("path")}), false, true, true));
     return result;
 }
 

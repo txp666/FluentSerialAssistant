@@ -37,8 +37,38 @@ bool VirtualSerialPair::isVirtualPort(const QString &portName)
 
 bool VirtualSerialPair::isEnabled() const { return m_enabled; }
 
+void VirtualSerialPair::setFaultConfig(const VirtualSerialFaultConfig &config)
+{
+    m_faultConfig.fragmentMaxBytes = qMax(0, config.fragmentMaxBytes);
+    m_faultConfig.delayMs = qMax(0, config.delayMs);
+    m_faultConfig.coalesceWrites = config.coalesceWrites;
+    m_faultConfig.corruptEveryNthChunk = qMax(0, config.corruptEveryNthChunk);
+    for (Endpoint &endpoint : m_endpoints) {
+        endpoint.deliveredChunks = 0;
+    }
+}
+
+VirtualSerialFaultConfig VirtualSerialPair::faultConfig() const { return m_faultConfig; }
+
+void VirtualSerialPair::resetFaultConfig()
+{
+    m_faultConfig = {};
+    for (Endpoint &endpoint : m_endpoints) {
+        endpoint.deliveredChunks = 0;
+    }
+}
+
+bool VirtualSerialPair::hasActiveFaults() const
+{
+    return m_faultConfig.fragmentMaxBytes > 0 || m_faultConfig.delayMs > 0 || m_faultConfig.coalesceWrites ||
+           m_faultConfig.corruptEveryNthChunk > 0;
+}
+
 void VirtualSerialPair::setEnabled(bool enabled)
 {
+    if (!enabled) {
+        resetFaultConfig();
+    }
     if (m_enabled == enabled) {
         return;
     }
@@ -80,6 +110,9 @@ void VirtualSerialPair::clearPending()
 {
     for (Endpoint &endpoint : m_endpoints) {
         endpoint.pending.clear();
+        endpoint.pendingChunks.clear();
+        endpoint.pendingChunkBytes = 0;
+        endpoint.deliveredChunks = 0;
         endpoint.deliveryScheduled = false;
         ++endpoint.generation;
     }
@@ -95,6 +128,52 @@ void VirtualSerialPair::release(SerialController *controller)
             clearPending();
             return;
         }
+    }
+}
+
+void VirtualSerialPair::scheduleFaultDelivery(int receiverIndex)
+{
+    Endpoint &receiver = m_endpoints[receiverIndex];
+    if (receiver.deliveryScheduled) {
+        return;
+    }
+    receiver.deliveryScheduled = true;
+    const quint64 generation = receiver.generation;
+    const int delayMs = qMax(0, m_faultConfig.delayMs);
+    QTimer::singleShot(delayMs, this,
+                       [this, receiverIndex, generation]() { deliverNextFaultChunk(receiverIndex, generation); });
+}
+
+void VirtualSerialPair::deliverNextFaultChunk(int receiverIndex, quint64 generation)
+{
+    Endpoint &endpoint = m_endpoints[receiverIndex];
+    if (endpoint.generation != generation) {
+        return;
+    }
+    endpoint.deliveryScheduled = false;
+
+    QByteArray chunk;
+    if (!endpoint.pending.isEmpty()) {
+        chunk = std::exchange(endpoint.pending, {});
+    } else if (!endpoint.pendingChunks.isEmpty()) {
+        chunk = endpoint.pendingChunks.takeFirst();
+        endpoint.pendingChunkBytes = qMax<qsizetype>(0, endpoint.pendingChunkBytes - chunk.size());
+    }
+
+    if (!chunk.isEmpty() && m_faultConfig.corruptEveryNthChunk > 0) {
+        ++endpoint.deliveredChunks;
+        if (endpoint.deliveredChunks % static_cast<quint64>(m_faultConfig.corruptEveryNthChunk) == 0) {
+            chunk[chunk.size() - 1] = static_cast<char>(static_cast<unsigned char>(chunk.at(chunk.size() - 1)) ^ 0x01u);
+        }
+    }
+
+    if (m_enabled && endpoint.owner && !chunk.isEmpty()) {
+        emit endpoint.owner->dataReceived(chunk);
+    }
+
+    if (endpoint.generation == generation && m_enabled && endpoint.owner && !endpoint.deliveryScheduled &&
+        (!endpoint.pending.isEmpty() || !endpoint.pendingChunks.isEmpty())) {
+        scheduleFaultDelivery(receiverIndex);
     }
 }
 
@@ -116,25 +195,51 @@ bool VirtualSerialPair::write(SerialController *controller, const QByteArray &da
         // A disconnected peer does not retain bytes for a future connection.
         return true;
     }
-    if (data.size() > kMaximumPendingBytes - receiver.pending.size()) {
+    const qsizetype queuedBytes = receiver.pending.size() + receiver.pendingChunkBytes;
+    if (data.size() > kMaximumPendingBytes - queuedBytes) {
         *error = AppI18n::text("虚拟串口接收缓冲区已满，请降低发送速率");
         return false;
     }
-    receiver.pending.append(data);
-    if (!receiver.deliveryScheduled) {
-        receiver.deliveryScheduled = true;
-        const quint64 generation = receiver.generation;
-        QTimer::singleShot(0, this, [this, receiverIndex, generation]() {
-            Endpoint &endpoint = m_endpoints[receiverIndex];
-            if (endpoint.generation != generation) {
-                return;
-            }
-            endpoint.deliveryScheduled = false;
-            const QByteArray data = std::exchange(endpoint.pending, {});
-            if (m_enabled && endpoint.owner && !data.isEmpty()) {
-                emit endpoint.owner->dataReceived(data);
-            }
-        });
+
+    if (!hasActiveFaults() && receiver.pendingChunks.isEmpty()) {
+        receiver.pending.append(data);
+        if (!receiver.deliveryScheduled) {
+            receiver.deliveryScheduled = true;
+            const quint64 generation = receiver.generation;
+            QTimer::singleShot(0, this, [this, receiverIndex, generation]() {
+                Endpoint &endpoint = m_endpoints[receiverIndex];
+                if (endpoint.generation != generation) {
+                    return;
+                }
+                endpoint.deliveryScheduled = false;
+                const QByteArray payload = std::exchange(endpoint.pending, {});
+                if (m_enabled && endpoint.owner && !payload.isEmpty()) {
+                    emit endpoint.owner->dataReceived(payload);
+                }
+                if (endpoint.generation == generation && m_enabled && endpoint.owner && !endpoint.deliveryScheduled &&
+                    !endpoint.pendingChunks.isEmpty()) {
+                    scheduleFaultDelivery(receiverIndex);
+                }
+            });
+        }
+        return true;
     }
+
+    if (m_faultConfig.fragmentMaxBytes > 0) {
+        const qsizetype maxChunk = m_faultConfig.fragmentMaxBytes;
+        for (qsizetype offset = 0; offset < data.size(); offset += maxChunk) {
+            const QByteArray piece = data.mid(offset, qMin(maxChunk, data.size() - offset));
+            receiver.pendingChunks.append(piece);
+            receiver.pendingChunkBytes += piece.size();
+        }
+    } else if (m_faultConfig.coalesceWrites && m_faultConfig.delayMs > 0 && !receiver.pendingChunks.isEmpty()) {
+        receiver.pendingChunks.last().append(data);
+        receiver.pendingChunkBytes += data.size();
+    } else {
+        receiver.pendingChunks.append(data);
+        receiver.pendingChunkBytes += data.size();
+    }
+
+    scheduleFaultDelivery(receiverIndex);
     return true;
 }
