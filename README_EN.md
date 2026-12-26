@@ -57,41 +57,44 @@ The macOS build is not notarized by Apple. If macOS blocks it on first launch, c
 
 ### Connecting and sending
 
-- Serial-port discovery with port name, description, vendor, VID/PID, and serial number; common and extended baud rates, data bits, parity, stop bits, flow control, RTS, and DTR.
+- Serial-port discovery with port name, description, vendor, VID/PID, and serial number; low-frequency USB hotplug auto-enumeration, common and extended baud rates, online baud-rate switching while connected, data bits, parity, stop bits, flow control, pre-connect RTS/DTR, plus a collapsible CTS/DSR/DCD/RI pin monitor and 100 ms Reset/Break pulse controls.
+- Automatic reconnect on unexpected disconnects with a persistent status bar showing the latest error summary and a cancel button.
 - Text or HEX sending with None, CR, LF, or CRLF line endings; separate UTF-8, GBK, ASCII, and Latin-1 encodings for receiving and sending.
-- Loop sending at millisecond intervals, the last 20 unique sends in history, and chunked file sending with configurable chunk size and interval.
-- Tabbed sessions, each with its own serial port; a new tab copies the current configuration.
-- A built-in virtual serial pair: once enabled, two sessions can connect to `VIRTUAL-A` and `VIRTUAL-B` and exchange data without installing drivers.
+- Loop sending at millisecond intervals, the last 20 unique sends in history, and chunked file sending with configurable chunk size and interval (blocking concurrent writes while active).
+- Multi-tab workspaces: persistent tab order, custom aliases, and per-tab session configs, with live connection status dots, right-click tab menus, and active-session close confirmation guards.
+- Built-in virtual serial pair: once enabled, two sessions can connect to `VIRTUAL-A` and `VIRTUAL-B` without drivers, with configurable fault injection (latency, jitter, packet drop, fragmentation, and bit flips).
 
 ### Viewing and analysis
 
-- Text, HEX, and mixed terminal display with timestamps, automatic scrolling, pausing, a custom color for sent records, and live totals, rates, and connection time.
+- Text, HEX, and mixed terminal display with timestamps, smart history-review pause with a jump-to-latest pill, snapshot freeze on pause, ANSI 16/256/RGB color logs with `\r`/`\b` overwrite and visible control characters, custom TX color, a 64 MiB memory budget with 32 KiB soft continuation, and live totals, rates, and connection time.
 - Frame splitting by receive interval, header, trailer, or fixed length.
 - Terminal search by keyword or regular expression, with case sensitivity, highlighted matches, and RX/TX filtering.
 - Content coloring with ESP-IDF, log level, success/failure, and AT response presets, plus your own keyword or regex rules.
-- Plot windows: open several independent windows for numbers, delimited values, key-value pairs, JSON, or binary fields; preview samples, filter fields, and pause, clear, or export CSV. A channel list shows the latest values with independent scale, offset, and visibility controls.
-- A frame table showing time, direction, source, length, HEX, text, and checksum, with sorting, filtering, copying, and navigation back to the terminal.
+- Plot windows: open several independent windows for numbers, delimited values, key-value pairs, JSON, VOFA+ `JustFloat`, line-buffered text, or binary fields, with hardware device timestamp/sample-counter X-axis support; A/B dual cursors (`Δt`, `1/Δt`, `ΔY`), interval `Min/Max/Avg/Pk-Pk` statistics, CSV and PNG export, 3-way reverse jump to terminal and frame table, continuous background capture when minimized, and per-channel scale, offset, and visibility controls.
+- Frame table & Frame Inspector: inspect time, direction, source, length, HEX, text, and checksums with sorting, filtering, Fluent `RoundMenu` actions, and terminal jump; includes a Wireshark-style Frame Inspector separating whole-frame vs. protocol checksums, field-to-HEX byte highlighting, and previous/pinned frame byte & bit XOR diffs.
 
 ### Protocols and tools
 
-- Frame protocol templates: define header, length, command, payload, checksum, and frame tail in a visual editor, with the checksum starting at a chosen offset, and check them against a sample or the latest received frame. Once enabled, received records show the command and checksum status.
-- Protocol analysis window: define payload fields and a device address in each template, view live values, and check fields to compare devices and templates on one chart.
+- Frame protocol templates: supports both binary frames and Text/NMEA `*XX` frames; define header, length, command, payload, checksum, tail, and hardware timestamp field/unit in a visual editor and test against samples or the latest received frame. Once enabled, received records show the command and checksum status.
+- Protocol analysis window: define payload fields and a device address in each template, view live values, and check fields to compare devices and templates on one chart with dual cursors, 3-way reverse jump, and CSV/PNG export.
+- Pre/Post-Trigger anomaly snapshots: 6 trigger modes (protocol error, text contains, regex match, HEX contains, protocol field out-of-range, and receive idle timeout) that auto-freeze views, drop `⚡` plot markers, and save `.fsacap` pre/post-window snapshots.
 - Checksums: CRC16-Modbus, CRC16-CCITT, CRC32, LRC, XOR, and SUM8, calculated by hand or added when sending. Bytes at the start and end (such as a header or tail) can be skipped; the checksum goes in front of the skipped end bytes and the line ending.
 - Modbus RTU: build common read and write requests with CRC and summarize responses.
 
 ### Automation
 
-- Packets with groups, notes, enable/disable, batch sending, ordering, and JSON import/export.
+- Saved packets with groups, notes, enable/disable, draft-protecting single-click preview, double-click immediate send, `Ctrl+1..Ctrl+9` quick-send shortcuts, async inter-packet batch delay, 100-item cap protection, ordering, and JSON import/export.
 - Macros with multiple steps, delays, expected text or HEX responses, loops, stop on failure, and CSV result export.
 - Auto-replies matched by text, HEX, or regular expression, sent immediately or after a delay and labeled in the records.
-- A JavaScript runner with a controlled `serial` API for sending, reading records, and logging.
-- AI control through local IPC, a CLI, and an MCP server that reuse the active GUI session; see [AI, CLI, and MCP control](#ai-cli-and-mcp-control).
+- A JavaScript runner with a controlled `serial` API for sending, reading records, `serial.waitFor(...)` condition waits, and logging.
+- AI control (MCP 2.0): async non-blocking local IPC, CLI, and 28 MCP tools reusing the active GUI session with incremental cursors, `serial_wait_for`, `macro_run`, trigger/capture control, and `virtual_set_faults`; see [AI, CLI, and MCP control](#ai-cli-and-mcp-control).
 
-### Logging and export
+### Logging, capture replay, and export
 
 - Export session records as TXT, CSV, or BIN.
-- Automatic TXT, CSV, or BIN logs named with the time, port, and baud rate, rolled over by file size.
-- Save raw received data to a file.
+- `.fsacap` session capture and timeline replay: record and export sessions, replay at `0.1×–10×` speed, step, instant-load, or scrub, and automatically re-parse loaded captures when editing protocol templates.
+- Non-blocking `AsyncFileWriter` automatic TXT, CSV, or BIN logs named with the time, port, and baud rate, rolled over by file size.
+- Save raw received data asynchronously to a file.
 
 ### Appearance and settings
 
@@ -128,7 +131,7 @@ The macOS build is not notarized by Apple. If macOS blocks it on first launch, c
 - Click **Channel data** in the toolbar to show or hide the right panel. Hiding it gives the chart the full width while data and channel settings are retained. The list shows each channel's color and latest value; use the checkboxes to show or hide curves, and drag the divider to resize the list.
 - **Channel settings** is collapsed by default; click it to expand or hide it independently. Select a channel to adjust its scale and offset using `displayed = parsed × scale + offset`. Changes apply to retained curves, incoming data, and CSV exports. Parsed values are kept, so **Reset selected channel** restores them. Binary fields apply their parser scale and add value before these channel adjustments.
 - Channel settings belong to each window and are kept by channel name when data is cleared. Changing the parser configuration or payload template resets them; closing the window discards them.
-- A window plots only data received while it is open; nothing is backfilled after it was hidden, minimized, or closed. A plot shows up to 32 channels.
+- A window plots only data received while it is open; minimized windows continue capturing samples in the background and show the complete waveform when restored, while hidden or closed windows are not backfilled. A plot shows up to 32 channels.
 
 ### Built-in virtual serial pair
 
