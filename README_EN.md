@@ -10,6 +10,7 @@
   <p>
     English · <a href="README.md">简体中文</a> ·
     <a href="https://serial.modusignal.cn/?lang=en">Website</a> ·
+    <a href="https://serial.modusignal.cn/guide/?lang=en">Guide</a> ·
     <a href="https://github.com/txp666/FluentSerialAssistant/releases/latest">Download</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
     <a href="CONTRIBUTING.md">Contributing</a> ·
@@ -62,7 +63,7 @@ The macOS build is not notarized by Apple. If macOS blocks it on first launch, c
 - Text or HEX sending with None, CR, LF, or CRLF line endings; separate UTF-8, GBK, ASCII, and Latin-1 encodings for receiving and sending.
 - Loop sending at millisecond intervals, the last 20 unique sends in history, and chunked file sending with configurable chunk size and interval (blocking concurrent writes while active).
 - Multi-tab workspaces: persistent tab order, custom aliases, and per-tab session configs, with live connection status dots, right-click tab menus, and active-session close confirmation guards.
-- Built-in virtual serial pair: once enabled, two sessions can connect to `VIRTUAL-A` and `VIRTUAL-B` without drivers, with configurable fault injection (latency, jitter, packet drop, fragmentation, and bit flips).
+- Built-in virtual serial pair: once enabled, two sessions can connect to `VIRTUAL-A` and `VIRTUAL-B` without drivers, with deterministic fault injection (chunk fragmentation, delivery delay, write coalescing, and periodic bit-flip).
 
 ### Viewing and analysis
 
@@ -87,7 +88,7 @@ The macOS build is not notarized by Apple. If macOS blocks it on first launch, c
 - Macros with multiple steps, delays, expected text or HEX responses, loops, stop on failure, and CSV result export.
 - Auto-replies matched by text, HEX, or regular expression, sent immediately or after a delay and labeled in the records.
 - A JavaScript runner with a controlled `serial` API for sending, reading records, `serial.waitFor(...)` condition waits, and logging.
-- AI control (MCP 2.0): async non-blocking local IPC, CLI, and 28 MCP tools reusing the active GUI session with incremental cursors, `serial_wait_for`, `macro_run`, trigger/capture control, and `virtual_set_faults`; see [AI, CLI, and MCP control](#ai-cli-and-mcp-control).
+- AI control (MCP 2.0): async non-blocking local IPC, CLI, and 24 MCP tools reusing the active GUI session with incremental cursors, `serial_wait_for`, `macro_run`, trigger/capture control, and `virtual_set_faults`; see [AI, CLI, and MCP control](#ai-cli-and-mcp-control).
 
 ### Logging, capture replay, and export
 
@@ -106,6 +107,8 @@ The macOS build is not notarized by Apple. If macOS blocks it on first launch, c
 
 ## Getting started
 
+For the full 10-chapter hands-on manual (zero-hardware loopback lab, protocol templates, dual-cursor waveform measurement, anomaly snapshots, and MCP client configs), see the [User Guide](https://serial.modusignal.cn/guide/?lang=en).
+
 1. Choose a port, set the baud rate, data bits, parity, stop bits, and flow control, and click **Connect**.
 2. Watch traffic in the terminal; turn on timestamps, frame splitting, or HEX display as needed.
 3. Type text or HEX in the send area, pick a line ending and encoding, and send; checksums and loop sending are optional.
@@ -121,7 +124,7 @@ The macOS build is not notarized by Apple. If macOS blocks it on first launch, c
 2. For a bus with multiple devices, set the address size and its byte offset in the whole frame. Data is grouped by the address's HEX bytes. Choose **No device address grouping** to combine frames from a template. Each template supports 32 payload fields; without definitions, payload bytes appear as CH1, CH2, and so on.
 3. Check **Enable** in the sidebar to open analysis with the current template. Use **Data and plot analysis** to reopen the window with the same protocol and curve choices. Check additional templates in the window to parse several frame formats.
 4. The list shows device addresses, fields, and current values. When multiple templates are checked, it also shows each template name. Hover over a value to see when it was updated, or widen the panel to show the time column. Check **Plot** to draw fields on a shared time axis in seconds. Use **Data panel** to hide or show the left panel. Capture continues and the chart shows a legend when the panel is hidden. The window displays up to 256 fields and 32 curves at a time, retaining the latest 12,000 points per curve. Curve choices survive closing the window and restarting the app.
-5. Pausing, hiding, minimizing, or closing the window stops capture. Clearing keeps fields and curve choices; changing enabled templates or saving template changes clears history. Frames with invalid checksums do not update values; missing fields show “—”. Length fields or a fixed payload length let analysis reassemble raw serial reads; configure receive framing first for templates without length information. Within a completed receive block, incomplete length candidates are skipped so later frames can be decoded. Raw streams continue waiting for the declared length, preserving headers that occur inside payloads.
+5. Pausing, hiding, or closing the window stops capture; minimizing pauses UI repainting while continuing background capture so the complete waveform appears when restored. Clearing keeps fields and curve choices; changing enabled templates or saving template changes clears history. Frames with invalid checksums do not update values; missing fields show “—”. Length fields or a fixed payload length let analysis reassemble raw serial reads; configure receive framing first for templates without length information. Within a completed receive block, incomplete length candidates are skipped so later frames can be decoded. Raw streams continue waiting for the declared length, preserving headers that occur inside payloads.
 
 ### Plot windows
 
